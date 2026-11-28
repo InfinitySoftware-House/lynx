@@ -131,6 +131,11 @@ Essendo pubblico, chiunque abbia il link ottiene anche il token: in caso di abus
 Doppio clic: si apre la finestra con tutte le impostazioni, salvate in
 `%APPDATA%\Lynx\streamer.json` (passcode in chiaro).
 
+La finestra ha a sinistra l'anteprima grande e a destra il pannello con stanza, link e
+impostazioni. **Vai in diretta** avvia la trasmissione; mentre sei in onda il pannello mostra il
+link da condividere (copia, WhatsApp, Telegram, apri) e i dati dello stream. L'anteprima c'è solo
+per webcam e schede di acquisizione; per schermi e finestre si guarda la stanza dal browser.
+
 Il token è incluso nell'exe, uguale per tutti: chi ha l'exe può estrarlo e trasmettere sul
 server. Per cambiarlo cancella `lynx.env`, riesegui `package.ps1`, aggiorna il server e
 ridistribuisci l'exe.

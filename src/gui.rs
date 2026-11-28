@@ -8,11 +8,13 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow};
-use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke, TextStyle, vec2};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Stroke, StrokeKind, TextStyle, pos2, vec2,
+};
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::System::{Console::FreeConsole, Threading::CREATE_NO_WINDOW};
 
@@ -20,6 +22,11 @@ use crate::win::AudioDevice;
 
 const MAX_MBPS: u32 = 80;
 const MAX_BUFFER_MS: u32 = 1000;
+
+/// Where viewers watch: the relay's page, `?room=` opens a room directly.
+const VIEWER: &str = "https://lynx.francescocogliandro.com";
+/// Width of the right-hand panel with the stream's information and controls.
+const SIDE_WIDTH: f32 = 400.0;
 
 // Same palette as the viewer page.
 const BG: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0e);
@@ -103,12 +110,19 @@ impl Default for Settings {
 }
 
 impl Settings {
+    fn room_ok(&self) -> bool {
+        let room = self.room.trim();
+        (1..=64).contains(&room.len()) && room.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }
+
+    /// Link that opens the room in the viewer page. Never holds the passcode.
+    fn link(&self) -> Option<String> {
+        self.room_ok().then(|| format!("{VIEWER}/?room={}", self.room.trim()))
+    }
+
     /// What still prevents starting, if anything.
     fn problem(&self) -> Option<&'static str> {
-        let room = self.room.trim();
-        if !(1..=64).contains(&room.len())
-            || !room.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
+        if !self.room_ok() {
             Some("Stanza: da 1 a 64 caratteri tra lettere, numeri, - e _.")
         } else if self.share_device && self.video_device.is_empty() {
             Some("Scegli il dispositivo video.")
@@ -220,6 +234,24 @@ fn connected<'a>(log: impl DoubleEndedIterator<Item = &'a String>) -> bool {
         .unwrap_or(false)
 }
 
+/// Percent-encodes a value for a query string.
+fn url_encode(s: &str) -> String {
+    s.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out += &format!("%{b:02X}");
+        }
+        out
+    })
+}
+
+/// "1:02:03" / "02:03".
+fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
+}
+
 struct App {
     s: Settings,
     screens: Vec<String>,
@@ -231,6 +263,12 @@ struct App {
     frame: Frame,
     preview: Option<egui::TextureHandle>,
     show_log: bool,
+    /// When the streamer was started, for the time on air.
+    started: Option<Instant>,
+    /// When the link was last copied, to show it for a moment.
+    copied: Option<Instant>,
+    /// Put the passcode in the message sent through WhatsApp or Telegram.
+    share_password: bool,
 }
 
 impl App {
@@ -263,19 +301,22 @@ impl App {
             }
         });
         self.child = Some(child);
+        self.started = Some(Instant::now());
         Ok(())
     }
 
     fn form(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.s;
-        let devices = &mut self.devices;
-        let videos = &self.videos;
-        let screens = &self.screens;
         card(ui, "Stanza", |ui| {
             text(ui, "Nome", &mut s.room, "es. gta6", false);
             text(ui, "Passcode per chi guarda", &mut s.password, "vuoto = stanza aperta", true);
             ui.checkbox(&mut s.listed, "Mostra la stanza nella pagina del server");
         });
+        self.share(ui);
+        let s = &mut self.s;
+        let devices = &mut self.devices;
+        let videos = &self.videos;
+        let screens = &self.screens;
         card(ui, "Sorgente video", |ui| {
             let mut kind = if s.share_device { 2 } else { u8::from(s.share_window) };
             segmented(ui, &mut kind, ["Schermo", "Finestra", "Dispositivo"]);
@@ -342,37 +383,147 @@ impl App {
         });
     }
 
-    /// What replaces the form while streaming.
-    fn live(&mut self, ui: &mut egui::Ui) {
-        if let Some(t) = &self.preview {
-            let (w, h) = crate::win::PREVIEW;
-            let width = ui.available_width();
-            let size = vec2(width, width * h as f32 / w as f32);
-            ui.add(egui::Image::new((t.id(), size)).corner_radius(12));
-            ui.add_space(8.0);
-        } else if self.s.share_device {
-            hint(ui, "In attesa dell'immagine dal dispositivo…");
+    /// Name of what is being shared, for display.
+    fn source(&self) -> &str {
+        if self.s.share_device {
+            self.s.video_name.as_str()
+        } else if self.s.share_window {
+            self.s.window_title.as_str()
+        } else {
+            self.screens.get(self.s.monitor).map_or("Schermo", String::as_str)
         }
-        card(ui, "Stanza", |ui| {
-            ui.label(RichText::new(self.s.room.trim()).font(semibold(18.0)));
-            let access = if self.s.password.is_empty() { "Stanza aperta" } else { "Protetta da passcode" };
-            let source = if self.s.share_device {
-                self.s.video_name.as_str()
-            } else if self.s.share_window {
-                self.s.window_title.as_str()
-            } else {
-                self.screens.get(self.s.monitor).map_or("Schermo", String::as_str)
-            };
-            hint(ui, &format!("{access} · {source}"));
+    }
+
+    /// The big preview on the left. Only video devices have a picture: for a screen or a
+    /// window the streamer captures on the GPU and sends no preview.
+    fn stage(&self, ui: &mut egui::Ui) {
+        let avail = ui.available_size();
+        let width = avail.x.min(avail.y * 16.0 / 9.0).max(0.0);
+        let size = vec2(width, width * 9.0 / 16.0);
+        let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
+        let rect = Rect::from_center_size(rect.center(), size);
+        let live = self.child.is_some();
+        match &self.preview {
+            Some(t) if live => {
+                ui.put(rect, egui::Image::new((t.id(), size)).corner_radius(14));
+            }
+            _ => {
+                let p = ui.painter();
+                p.rect_filled(rect, 14, SURFACE);
+                let (title, detail) = match (live, self.s.share_device) {
+                    (true, true) => ("In attesa dell'immagine…", self.source().to_string()),
+                    (true, false) => ("Stai trasmettendo", self.source().to_string()),
+                    (false, _) => ("Pronto per andare in diretta", self.source().to_string()),
+                };
+                let center = rect.center();
+                p.text(center - vec2(0.0, 12.0), Align2::CENTER_CENTER, title, semibold(22.0), TEXT);
+                p.text(center + vec2(0.0, 16.0), Align2::CENTER_CENTER, detail, FontId::proportional(14.0), DIM);
+                if live && !self.s.share_device {
+                    let note = "Per schermi e finestre l'anteprima non è disponibile: guarda la stanza dal browser.";
+                    p.text(center + vec2(0.0, 44.0), Align2::CENTER_CENTER, note, FontId::proportional(12.0), DIM);
+                }
+            }
+        }
+        ui.painter().rect_stroke(rect, 14, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        if live {
+            let on_air = connected(self.log.lock().unwrap().iter());
+            let (color, label) = if on_air { (LIVE, "IN DIRETTA") } else { (TEXT, "CONNESSIONE…") };
+            let p = ui.painter();
+            let galley = p.layout_no_wrap(label.into(), semibold(13.0), BG);
+            let badge = Rect::from_min_size(rect.min + vec2(14.0, 14.0), galley.size() + vec2(24.0, 10.0));
+            p.rect_filled(badge, 6, color);
+            p.galley(pos2(badge.min.x + 12.0, badge.min.y + 5.0), galley, BG);
+        }
+    }
+
+    /// The link to watch the room, and quick ways to send it around.
+    fn share(&mut self, ui: &mut egui::Ui) {
+        let link = self.s.link();
+        // The words that go with the link; the passcode only if asked.
+        let mut note = "Guardami in diretta su Lynx".to_string();
+        if self.share_password && !self.s.password.is_empty() {
+            note += &format!(" (passcode: {})", self.s.password);
+        }
+        card(ui, "Condividi", |ui| {
+            let shown = link.as_deref().unwrap_or("Scegli il nome della stanza per avere il link");
+            egui::Frame::new().fill(FIELD).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let color = if link.is_some() { TEXT } else { DIM };
+                ui.add(egui::Label::new(RichText::new(shown).color(color)).truncate());
+            });
+            let fresh = self.copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+            if fresh {
+                ui.ctx().request_repaint_after(Duration::from_millis(500));
+            }
+            let Some(link) = link else { return };
+            let full = vec2(ui.available_width(), 38.0);
+            let copy = egui::Button::new(RichText::new(if fresh { "Copiato" } else { "Copia link" }).font(semibold(14.0)));
+            if ui.add_sized(full, copy.corner_radius(10)).clicked() {
+                ui.ctx().copy_text(link.clone());
+                self.copied = Some(Instant::now());
+            }
+            let third = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+            let (wa, tg) = (url_encode(&format!("{note}: {link}")), url_encode(&note));
+            ui.horizontal(|ui| {
+                let open = |ui: &mut egui::Ui, name: &str, url: String| {
+                    if ui.add_sized([third, 34.0], egui::Button::new(name).corner_radius(10)).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
+                };
+                open(ui, "WhatsApp", format!("https://wa.me/?text={wa}"));
+                open(ui, "Telegram", format!("https://t.me/share/url?url={}&text={tg}", url_encode(&link)));
+                open(ui, "Apri", link.clone());
+            });
+            if !self.s.password.is_empty() {
+                ui.checkbox(&mut self.share_password, "Includi il passcode nel messaggio");
+            }
         });
     }
 
-    /// Start or stop, what prevents starting, and the streamer's messages.
+    /// What the right-hand panel shows while streaming.
+    fn live(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Stanza", |ui| {
+            ui.label(RichText::new(self.s.room.trim()).font(semibold(20.0)));
+            let access = if self.s.password.is_empty() { "Stanza aperta" } else { "Protetta da passcode" };
+            hint(ui, &format!("{access} · {}", self.source()));
+        });
+        self.share(ui);
+        let on_air = self.started.map_or(String::new(), |t| clock(t.elapsed()));
+        let s = &self.s;
+        let bitrate = if s.max_mbps == 0 { "auto".to_string() } else { format!("{} Mbps", s.max_mbps.min(MAX_MBPS)) };
+        let buffer = if s.buffer_ms == 0 { "spento".to_string() } else { format!("{} ms", s.buffer_ms.min(MAX_BUFFER_MS)) };
+        let audio = if !s.audio {
+            "spento".to_string()
+        } else if s.audio_device.is_empty() {
+            "predefinita di Windows".to_string()
+        } else {
+            s.audio_name.clone()
+        };
+        let rows = [
+            ("In onda da", on_air),
+            ("Video", format!("{} fps · {}", s.fps, s.codec.to_uppercase())),
+            ("Bitrate massimo", bitrate),
+            ("Buffer anti-scatti", buffer),
+            ("Audio", audio),
+            ("In lista pubblica", if s.listed { "sì" } else { "no" }.to_string()),
+        ];
+        card(ui, "Stream", |ui| {
+            egui::Grid::new("stats").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                for (name, value) in rows {
+                    ui.label(RichText::new(name).color(DIM));
+                    ui.add(egui::Label::new(value).truncate());
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
+    /// Go live or stop, what prevents starting, and the streamer's messages.
     fn footer(&mut self, ui: &mut egui::Ui) {
-        let size = vec2(ui.available_width(), 42.0);
+        let size = vec2(ui.available_width(), 56.0);
         if let Some(c) = &mut self.child {
-            let stop = egui::Button::new(RichText::new("Ferma").font(semibold(15.0)).color(ERROR));
-            if ui.add_sized(size, stop.corner_radius(10)).clicked() {
+            let stop = egui::Button::new(RichText::new("Termina la diretta").font(semibold(16.0)).color(ERROR));
+            if ui.add_sized(size, stop.corner_radius(12)).clicked() {
                 drop(c.stdin.take());
             }
         } else {
@@ -384,8 +535,8 @@ impl App {
             if let Some(p) = problem {
                 hint(ui, p);
             }
-            let start = egui::Button::new(RichText::new("Avvia").font(semibold(15.0)).color(BG)).fill(TEXT);
-            let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(10)));
+            let start = egui::Button::new(RichText::new("Vai in diretta").font(semibold(18.0)).color(BG)).fill(LIVE);
+            let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(12)));
             if enabled.inner.clicked()
                 && let Err(e) = self.start(ui.ctx())
             {
@@ -599,6 +750,7 @@ impl eframe::App for App {
                 push(&self.log, format!("streamer fermato ({status})"));
                 self.show_log |= !status.success(); // a failure explains itself there
                 self.child = None;
+                self.started = None;
                 self.preview = None;
             } else {
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -627,19 +779,23 @@ impl eframe::App for App {
                 });
             });
         });
-        egui::Panel::bottom("footer").frame(bar(12, 14)).resizable(false).show(ui, |ui| self.footer(ui));
-        let body = egui::Frame::new().fill(BG).inner_margin(Margin { left: 20, right: 12, top: 4, bottom: 0 });
-        egui::CentralPanel::default().frame(body).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                // Room for the scroll bar, so it never covers the cards.
-                ui.set_max_width(ui.available_width() - 8.0);
-                if self.child.is_some() {
-                    self.live(ui);
-                } else {
-                    self.form(ui);
-                }
+        let side = egui::Frame::new().fill(BG).inner_margin(Margin { left: 12, right: 20, top: 4, bottom: 0 });
+        egui::Panel::right("side").frame(side).resizable(false).exact_size(SIDE_WIDTH).show_separator_line(false).show(ui, |ui| {
+            egui::Panel::bottom("footer").frame(bar(12, 14)).resizable(false).show(ui, |ui| self.footer(ui));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    // Room for the scroll bar, so it never covers the cards.
+                    ui.set_max_width(ui.available_width() - 8.0);
+                    if self.child.is_some() {
+                        self.live(ui);
+                    } else {
+                        self.form(ui);
+                    }
+                });
             });
         });
+        let stage = egui::Frame::new().fill(BG).inner_margin(Margin { left: 20, right: 12, top: 4, bottom: 14 });
+        egui::CentralPanel::default().frame(stage).show(ui, |ui| self.stage(ui));
     }
 }
 
@@ -729,9 +885,12 @@ fn window() -> Result<()> {
         frame: Frame::default(),
         preview: None,
         show_log: false,
+        started: None,
+        copied: None,
+        share_password: false,
     };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([480.0, 720.0]).with_min_inner_size([380.0, 460.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 720.0]).with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -827,6 +986,24 @@ mod tests {
         assert!(!on(&["connected, room 'a' (open)", "connection closed: x; reconnecting"]));
         assert!(!on(&["connect failed: x; retrying in 2 s"]));
         assert!(on(&["connect failed: x; retrying in 2 s", "connected, room 'a' (open)"]));
+    }
+
+    #[test]
+    fn invite_link_opens_the_room_and_hides_the_passcode() {
+        let s = Settings { room: " gta6 ".into(), password: "pw".into(), ..Default::default() };
+        assert_eq!(s.link().as_deref(), Some("https://lynx.francescocogliandro.com/?room=gta6"));
+        assert_eq!(Settings::default().link(), None, "no room, no link");
+        let line = ["x".to_string(), "--room=r".into(), "--token=t".into()];
+        let server = crate::win::Args::try_parse_from(line).unwrap().server;
+        assert!(server.starts_with(VIEWER), "viewer page and relay must be the same host");
+    }
+
+    #[test]
+    fn share_text_is_percent_encoded() {
+        assert_eq!(url_encode("a b:c/d?é"), "a%20b%3Ac%2Fd%3F%C3%A9");
+        assert_eq!(url_encode("AZ-az_09.~"), "AZ-az_09.~");
+        assert_eq!(clock(Duration::from_secs(125)), "02:05");
+        assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
     }
 
     #[test]

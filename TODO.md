@@ -57,7 +57,7 @@ Misurare prima di cambiare, soprattutto il buffer.
 
 - [ ] **M** Spettatori collegati e qualità che ricevono, visibili nello streamer. (relay, streamer)
 - [ ] **P** Scorciatoia globale per avvio e stop senza uscire dal gioco. (streamer)
-- [ ] **P** Copiare il link di invito dalla finestra. (streamer)
+- [x] **P** Copiare il link di invito dalla finestra (con scorciatoie WhatsApp e Telegram). (streamer)
 - [ ] **M** Registrazione su disco mentre si trasmette. (streamer)
 - [ ] **M** Test di rete: misurare l'upload verso il server e consigliare il bitrate.
 - [ ] **M** Salute dello stream: banda usata e fotogrammi persi, con avviso se la rete non regge.
