@@ -1,0 +1,19 @@
+# Viewer page only; the relay has its own compose file on the server.
+name: lynx-web
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    image: lynx-web
+    container_name: lynx-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8095:80" # reached through the server's nginx only
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      start_period: 10s
+      start_interval: 1s
+    logging:
+      options: { max-size: "10m", max-file: "3" }

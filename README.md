@@ -51,11 +51,36 @@ docker run -d --network host --env-file /root/lynx.env \
 Senza `--cert/--key` il server genera un certificato self-signed (valido 14 giorni)
 e stampa l'hash da passare allo streamer: va bene solo per i test.
 
-**Pagina servita da nginx:** su `lynx.francescocogliandro.com` la regola `location = /` serve
-`/var/www/lynx/web/index.html`, così la pagina si aggiorna senza riavviare il relay
-(`scp static\index.html root@100.101.219.18:/var/www/lynx/web/index.html`). Quando si ricostruisce
-il relay con la stessa pagina, togli la regola, altrimenti copre quella incorporata
-(copia precedente della configurazione: `/root/lynx-nginx.conf.bak`).
+### Pubblicare la pagina (da GitHub)
+
+La pagina si aggiorna senza riavviare il relay: un container a parte (`lynx-web`, nginx su
+`127.0.0.1:8095`) e l'nginx del server gli passa `location = /`. Sul PC: commit e `git push`.
+Poi:
+
+```powershell
+ssh root@100.101.219.18 /opt/lynx-repo/deploy/deploy.sh
+```
+
+Lo script scarica `main`, ricostruisce il container e controlla che risponda con la pagina nuova.
+Per tornare indietro: `git revert`, push e di nuovo lo script.
+
+Preparazione del server, una volta sola:
+
+1. chiave SSH di sola lettura aggiunta al repo come *deploy key*, con alias `github-lynx`
+   in `/root/.ssh/config`;
+2. `git clone git@github-lynx:InfinitySoftware-House/lynx.git /opt/lynx-repo` ed esecuzione
+   dello script;
+3. in nginx, dentro il server di Lynx:
+
+```nginx
+location = / {
+    proxy_pass http://127.0.0.1:8095;
+    add_header Cache-Control "no-cache";
+}
+```
+
+Quando si ricostruisce il relay con la stessa pagina, togli la regola, altrimenti copre quella
+incorporata.
 
 Banda del server: circa (somma dei bitrate dei layer guardati) × numero di viewer.
 
@@ -193,15 +218,20 @@ funziona; anche l'anteprima di una capture card per le console).
 
 ## Viewer
 
-`https://stream.tuodominio.it/?room=gta6` su Chrome o Edge (serve WebTransport + WebCodecs).
-Se la stanza è protetta, inserisci il passcode (non finisce mai nell'URL).
-La pagina iniziale elenca le stanze pubbliche in diretta. Per quelle aperte mostra
-un'anteprima: la pagina entra un istante come spettatore e decodifica un keyframe del layer
-più piccolo, ogni 30 s. Per quelle con passcode non riceve alcuna immagine (solo un segnaposto
-sfocato).
+`https://stream.tuodominio.it/?room=gta6` su Chrome o Edge (serve WebTransport + WebCodecs):
+il link apre direttamente la stanza. Il browser tiene l'audio spento finché non si clicca
+sulla pagina. Se la stanza è protetta, inserisci il passcode (non finisce mai nell'URL).
 
-Menu qualità: Auto oppure un layer fisso. Doppio clic per lo schermo intero, "Esci"
-per tornare alla scelta della stanza.
+In alto si scrive il nome di una stanza; a sinistra e nella pagina iniziale ci sono le stanze
+pubbliche in diretta. Per quelle aperte la pagina iniziale mostra un'anteprima: entra un
+istante come spettatore e decodifica un keyframe del layer più piccolo, ogni 30 s. Per quelle
+con passcode non riceve alcuna immagine (solo un segnaposto sfocato). Il numero di spettatori
+si vede solo per le stanze pubbliche.
+
+Nel player: volume, qualità (Auto oppure un layer fisso), statistiche (`I`), finestrella
+flottante (`P`), modalità teatro (`T`), schermo intero (`F` o doppio clic); `M` muto, frecce
+su/giù per il volume. Volume e qualità vengono ricordati dal browser, e lo schermo resta
+acceso mentre si guarda.
 
 ## Test in locale
 
