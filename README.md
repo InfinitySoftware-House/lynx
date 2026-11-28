@@ -1,110 +1,100 @@
 # Lynx
 
-Screen sharing a bassa latenza, fino a 4K60, pensato per reti scadenti.
-Uno streamma, gli altri guardano dal browser.
+Self-hosted, low-latency screen sharing, up to 4K60, built for poor networks.
+One person streams from Windows, everyone else watches in the browser. The relay runs on your own
+server.
+
+[Italiano](README.it.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 ```
-[PC streamer]  gfxcapture (GPU) ──► NVENC/AMF AV1, simulcast 3 layer ┐
-               WASAPI loopback ──► Opus 10 ms ─────────────────────┤ QUIC (WebTransport)
-                                                                   ▼
-[lynx-server]  stanza → per ogni viewer sceglie il layer che la sua rete regge
-                                                                   │ QUIC
-                                                                   ▼
-[browser]      WebCodecs (decodifica HW) → canvas, AudioDecoder → WebAudio
+[streamer PC]  gfxcapture (GPU) ──► NVENC/AMF AV1, simulcast layers ┐
+               WASAPI loopback ──► Opus 10 ms ──────────────────────┤ QUIC (WebTransport)
+                                                                    ▼
+[lynx-server]  room → picks for each viewer the layer their network can sustain
+                                                                    │ QUIC
+                                                                    ▼
+[browser]      WebCodecs (hardware decode) → canvas, AudioDecoder → WebAudio
 ```
 
-## Perché regge le reti brutte
+The streamer window and the viewer page are currently in Italian.
 
-- **QUIC con un frame per stream**: niente head-of-line blocking; un frame vecchio
-  non blocca quelli nuovi. Controllo di congestione **BBR** (tollera la perdita casuale).
-- **Simulcast**: lo streamer codifica in parallelo sulla GPU sorgente + 1080p + 720p + 480p.
-  Il relay assegna a ogni viewer il layer migliore che la sua connessione sostiene.
-- **Niente coda di ritardo**: se il frame più vecchio non ancora consegnato supera
-  circa RTT×1,5 + 300 ms, il relay resetta i frame in volo, scende di un layer e
-  riparte dal keyframe successivo. Ogni 8 s (con backoff) prova a risalire.
-- **Audio** su datagram QUIC (nessuna ritrasmissione); ogni pacchetto porta anche il
-  precedente, quindi una singola perdita si recupera senza ritardo.
-- **AV1** per default: a parità di bitrate rende molto meglio di H.264. Su NVENC è
-  codificato a **10 bit** (meno banding in cieli e ombre), preset `p7` fino a 1440p
-  (`p5` sopra), multipass `qres`, AQ spaziale e temporale.
-- **Cattura a eventi** (Windows Graphics Capture), non a `Sleep`: su Windows lo sleep
-  arrotonda a 15,6 ms e produceva frame a coppie (scatti). Si cattura a 4× gli fps
-  e si tiene al massimo un frame per slot di 1/60 s, in base all'orologio reale.
-- **Cache del GOP** sul relay: chi entra vede subito l'immagine, anche a schermo fermo.
+## Why it copes with bad networks
 
-## Tutorial: configurare tutto da zero
+- **QUIC, one stream per frame**: no head-of-line blocking. BBR congestion control.
+- **Simulcast**: source, 1080p, 720p and 480p are encoded on the GPU; the relay gives each viewer
+  the best layer their connection sustains.
+- **No growing delay**: late frames are dropped, the viewer steps down a layer and resumes at the
+  next keyframe.
+- **Audio** over QUIC datagrams, each packet also carrying the previous one.
+- **AV1** by default (10-bit on NVENC), H.264 as a fallback.
 
-Alla fine avrai il relay su un tuo server, lo streamer sul PC Windows e un link da mandare a
-chi guarda. Sostituisci ovunque `stream.tuodominio.it` con il tuo dominio.
+## Self-hosting
 
-### Cosa serve
+Replace `stream.example.com` with your domain everywhere.
 
-- un server Linux con IP pubblico (gli esempi usano Debian o Ubuntu, da `root`);
-- un dominio, con un record DNS `A` (ed eventualmente `AAAA`) che punta al server;
-- un PC Windows con GPU NVIDIA o AMD per trasmettere;
-- Chrome o Edge per guardare.
+### Requirements
 
-### 1. Prepara il server
+- a Linux server with a public IP (examples use Debian or Ubuntu, as `root`);
+- a domain with a DNS record pointing to the server;
+- a Windows PC with an NVIDIA or AMD GPU to stream;
+- Chrome or Edge to watch.
 
-Apri nel firewall (anche in quello del provider) le porte **80/TCP** (solo per il certificato),
-**443/TCP** (la pagina) e **443/UDP** (video e audio). Senza la 443 UDP la pagina si apre ma
-lo stream non arriva.
+### 1. Prepare the server
 
-Installa Docker, certbot e git:
+Open **80/TCP** (certificate only), **443/TCP** (page) and **443/UDP** (video and audio) in every
+firewall. Then:
 
 ```sh
 curl -fsSL https://get.docker.com | sh
 apt install -y certbot git
+certbot certonly --standalone -d stream.example.com --deploy-hook "docker restart lynx"
 ```
 
-### 2. Ottieni il certificato
+### 2. Create the publish token
 
-La porta 80 deve essere libera (se sul server c'è già un sito, vedi
-[Server che ha già nginx](#server-che-ha-già-nginx)).
-
-```sh
-certbot certonly --standalone -d stream.tuodominio.it --deploy-hook "docker restart lynx"
-```
-
-`--deploy-hook` riavvia il relay a ogni rinnovo, così carica il certificato nuovo.
-
-### 3. Crea il token
-
-Il token è la password che autorizza a **trasmettere**. Non serve per guardare.
+The token authorizes **streaming**. Viewers do not need it.
 
 ```sh
 (umask 077; echo "LYNX_TOKEN=$(openssl rand -hex 24)" > /root/lynx.env)
 cat /root/lynx.env
 ```
 
-Copia il valore dopo `=`: servirà nello streamer. Usa solo lettere, numeri, `-` e `_`.
-
-### 4. Avvia il relay
-
-Clona questo repository (se è privato serve una chiave SSH autorizzata) e avvia:
+### 3. Start the relay
 
 ```sh
-git clone <url-del-repository> lynx
+git clone https://github.com/InfinitySoftware-House/lynx.git
 cd lynx
 docker build -t lynx .
 docker run -d --name lynx --restart unless-stopped --network host \
   --env-file /root/lynx.env -v /etc/letsencrypt:/etc/letsencrypt:ro lynx \
-  --cert /etc/letsencrypt/live/stream.tuodominio.it/fullchain.pem \
-  --key  /etc/letsencrypt/live/stream.tuodominio.it/privkey.pem
+  --cert /etc/letsencrypt/live/stream.example.com/fullchain.pem \
+  --key  /etc/letsencrypt/live/stream.example.com/privkey.pem
 ```
 
-La prima compilazione richiede alcuni minuti. Controlla:
+Check it: `curl https://stream.example.com/config` must answer with `"port":443`.
 
-```sh
-docker logs lynx
-curl https://stream.tuodominio.it/config
-```
+#### If the server already runs nginx
 
-Il secondo comando deve rispondere con `"port":443`.
+The relay uses port **4433** instead (open **4433/UDP**): nginx serves the page on 443, video and
+audio go straight to the relay.
 
-### 5. Prepara lo streamer (PC Windows)
+1. Get the certificate with `certbot certonly --nginx`, same other options as above.
+2. In the repository: `cp deploy/.env.example deploy/.env`, set your domain in `deploy/.env`, then
+   `docker compose -f deploy/relay.yaml up -d --build`.
+3. In the nginx `server` block for the domain add, then reload nginx:
 
-Aggiorna il driver della GPU, poi installa gli strumenti di compilazione:
+   ```nginx
+   location / {
+       proxy_pass https://127.0.0.1:4433;
+   }
+   ```
+
+4. In the streamer use URL `https://stream.example.com:4433` and viewer page
+   `https://stream.example.com`.
+
+### 4. Build the streamer (Windows)
+
+Update the GPU driver, then install the tools:
 
 ```powershell
 winget install Rustlang.Rustup
@@ -122,361 +112,56 @@ winget install Git.Git
 winget install Gyan.FFmpeg
 ```
 
-Chiudi e riapri il terminale, clona il repository e dalla sua cartella esegui:
+Reopen the terminal, clone the repository and run in its folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File package.ps1
 ```
 
-Il risultato è `dist\lynx-stream.exe`: contiene ffmpeg e basta copiarlo sul PC che trasmette.
-Non contiene indirizzo né token.
+The result is `dist\lynx-stream.exe`, a single file with ffmpeg inside. It contains no server
+address and no token. The bundled ffmpeg is **GPLv3**: if you give the exe to others, you must
+comply with that license (license text and ffmpeg sources available).
 
-### 6. Configura lo streamer
+### 5. Go live
 
-Apri `lynx-stream.exe` con un doppio clic. Nella sezione **Server**, in fondo al pannello:
+Open `lynx-stream.exe`. In the **Server** section set the URL (`https://stream.example.com:443`)
+and the token; leave the viewer page empty unless you use nginx. Choose a room name (and ideally a
+passcode), the video and audio source, then press **Vai in diretta** (go live). Share the link,
+for example `https://stream.example.com:443/?room=myroom`.
 
-| Campo | Cosa scrivere |
-|---|---|
-| URL | `https://stream.tuodominio.it:443` |
-| Token | il valore copiato al passo 3 |
-| Pagina per chi guarda | vuoto (serve solo [con nginx](#server-che-ha-già-nginx)) |
+**Esporta** (export) saves the settings to a `.config` file that holds **token and passcode in
+clear text**: treat it as a password.
 
-Poi, dall'alto:
-
-1. **Stanza**: un nome (lettere, numeri, `-`, `_`) e, consigliato, un passcode per chi guarda.
-2. **Sorgente video**: schermo, finestra oppure dispositivo (webcam, scheda di acquisizione).
-3. **Audio**: lascia quello predefinito di Windows o scegli un altro ingresso o uscita.
-4. **Qualità**: parti con bitrate `auto`. L'upload necessario è circa la somma dei livelli:
-   a 1080p quasi 16 Mbps. Con una linea più lenta abbassa il bitrate massimo e riduci i
-   **Layer** nelle impostazioni avanzate, per esempio `source:5000,480:1200`.
-5. GPU AMD: nelle impostazioni avanzate scegli encoder `amf`. GPU senza encoder AV1: codec
-   `h264`.
-
-Premi **Vai in diretta**. Lo stato in alto diventa **In diretta** quando il relay accetta la
-connessione.
-
-### 7. Condividi e guarda
-
-Usa **Copia link** (o WhatsApp, Telegram) e manda il link, per esempio
-`https://stream.tuodominio.it:443/?room=gta6`. Chi guarda lo apre in Chrome o Edge, inserisce
-il passcode se c'è e clicca sulla pagina per attivare l'audio. Prova da un altro dispositivo,
-meglio se su un'altra rete.
-
-### 8. Salva o passa la configurazione
-
-**Esporta…** crea un file `.config` con tutte le impostazioni; su un altro PC basta
-**Importa…**. Il file contiene **token e passcode in chiaro**: passalo solo a chi deve poter
-trasmettere, con un canale privato, e non metterlo nel repository (`*.config` è già escluso da
-git). Se non vuoi dare il tuo passcode, svuota il campo prima di esportare.
-
-### Server che ha già nginx
-
-Se le porte 80 e 443 sono occupate da nginx, il relay usa la **4433**: nginx serve la pagina
-sulla 443, video e audio vanno direttamente al relay. Apri la **4433/UDP**.
-
-1. Certificato: `certbot certonly --nginx -d stream.tuodominio.it --deploy-hook "docker restart lynx"`.
-2. In [deploy/relay.yaml](deploy/relay.yaml) sostituisci il dominio con il tuo, poi dalla
-   cartella del repository: `docker compose -f deploy/relay.yaml up -d --build`.
-3. Nel blocco `server` di nginx per quel dominio (con `listen 443 ssl` e lo stesso
-   certificato) aggiungi, poi ricarica con `nginx -t && systemctl reload nginx`:
-
-   ```nginx
-   location / {
-       proxy_pass https://127.0.0.1:4433;
-   }
-   ```
-
-4. Nello streamer: URL `https://stream.tuodominio.it:4433`, Pagina per chi guarda
-   `https://stream.tuodominio.it`.
-
-### Aggiornare
-
-Sul server, nella cartella del repository (con nginx basta
-`git pull` e il comando `docker compose` del punto 2):
-
-```sh
-git pull
-docker build -t lynx .
-docker rm -f lynx
-# poi di nuovo il comando "docker run" del passo 4
-```
-
-Sul PC: `git pull` e `package.ps1`. Relay e streamer vanno aggiornati insieme.
-
-Per **cambiare il token** (per esempio se è finito in mani sbagliate): ricrea `lynx.env`,
-ricrea il container (`docker restart` non rilegge il file: `docker rm -f lynx` e `docker run`,
-oppure `docker compose -f deploy/relay.yaml up -d --force-recreate`) e scrivi il nuovo valore
-negli streamer.
-
-### Se qualcosa non va
-
-I messaggi dello streamer si leggono con **Mostra messaggi**, sopra il tasto di avvio.
-
-| Sintomo | Cosa controllare |
-|---|---|
-| **Vai in diretta** è spento | il testo sopra il tasto dice quale campo manca o è sbagliato |
-| `connect failed` ripetuto | URL e porta, DNS, porta UDP aperta, certificato valido, token uguale a quello del server (`docker logs lynx` segnala `bad token`) |
-| La pagina si apre ma non arriva il video | porta UDP chiusa nel firewall, oppure rete di chi guarda che blocca UDP |
-| Lo streamer si ferma subito | apri i messaggi: encoder non adatto alla GPU, codec AV1 non supportato, dispositivo già in uso |
-| Video a scatti | upload insufficiente: abbassa bitrate e layer, o aumenta il buffer anti-scatti |
-| Eco | usa le cuffie; non guardare la stanza sullo stesso PC che trasmette |
-
-## Server (VPS Linux)
-
-Servono un dominio e un certificato vero (es. `certbot certonly --standalone -d stream.tuodominio.it`).
-Apri la porta **443 sia TCP che UDP**.
-
-```sh
-docker build -t lynx .
-docker run -d --network host --env-file /root/lynx.env \
-  -v /etc/letsencrypt:/etc/letsencrypt:ro lynx \
-  --cert /etc/letsencrypt/live/stream.tuodominio.it/fullchain.pem \
-  --key  /etc/letsencrypt/live/stream.tuodominio.it/privkey.pem
-```
-
-`lynx.env` contiene il token (`LYNX_TOKEN=...`) che gli streamer devono presentare. È segreto.
-Si crea una volta sul server:
-
-```sh
-(umask 077; echo "LYNX_TOKEN=$(openssl rand -hex 24)" > /root/lynx.env)
-```
-
-Senza `--cert/--key` il server genera un certificato self-signed (valido 14 giorni)
-e stampa l'hash da passare allo streamer: va bene solo per i test.
-
-### Pubblicare il relay (da GitHub)
-
-Su `lynx.francescocogliandro.com` il relay usa [deploy/relay.yaml](deploy/relay.yaml). Sul PC:
-commit e `git push`. Poi:
-
-```powershell
-ssh root@100.101.219.18 /opt/lynx-repo/deploy/deploy.sh relay
-```
-
-Lo script scarica `main` e costruisce l'immagine mentre il relay vecchio continua a funzionare;
-se è cambiata lo riavvia (gli stream si interrompono per qualche secondo) e controlla che
-risponda. L'immagine sostituita resta come `lynx:previous`. Per tornare indietro, sul server:
-
-```sh
-docker tag lynx:previous lynx
-docker compose -f /opt/lynx-repo/deploy/relay.yaml up -d --no-build
-```
-
-### Pubblicare la pagina (da GitHub)
-
-La pagina si aggiorna senza riavviare il relay: un container a parte (`lynx-web`, nginx su
-`127.0.0.1:8095`) e l'nginx del server gli passa `location = /`. Sul PC: commit e `git push`.
-Poi:
-
-```powershell
-ssh root@100.101.219.18 /opt/lynx-repo/deploy/deploy.sh
-```
-
-Lo script scarica `main`, ricostruisce il container e controlla che risponda con la pagina nuova.
-Per tornare indietro: `git revert`, push e di nuovo lo script.
-
-Preparazione del server, una volta sola:
-
-1. chiave SSH di sola lettura aggiunta al repo come *deploy key*, con alias `github-lynx`
-   in `/root/.ssh/config`;
-2. `git clone git@github-lynx:InfinitySoftware-House/lynx.git /opt/lynx-repo` ed esecuzione
-   dello script;
-3. in nginx, dentro il server di Lynx:
-
-```nginx
-location = / {
-    proxy_pass http://127.0.0.1:8095;
-    add_header Cache-Control "no-cache";
-}
-```
-
-Quando si ricostruisce il relay con la stessa pagina, togli la regola, altrimenti copre quella
-incorporata.
-
-Banda del server: circa (somma dei bitrate dei layer guardati) × numero di viewer.
-
-## Streamer (Windows, GPU NVIDIA o AMD)
-
-### Exe autonomo
-
-Sul PC che compila (Rust, Git for Windows per `xz`, `winget install Gyan.FFmpeg`):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File package.ps1
-```
-
-`dist\lynx-stream.exe` (~67 MB) contiene ffmpeg: sul PC dello streamer non serve installare
-altro oltre al driver della GPU. Al primo avvio scompatta ffmpeg in `%LOCALAPPDATA%\Lynx`
-(qualche secondo, circa 220 MB su disco) e rimuove le copie delle versioni precedenti.
-La build ffmpeg di Gyan è GPLv3: se distribuisci l'exe ad altri devi rispettare quella licenza
-(testo e sorgenti di ffmpeg a disposizione).
-
-Download pubblico: https://lynx.francescocogliandro.com/streamer-download (file
-`/var/www/lynx/lynx-stream.exe` sul server, servito da nginx). Dopo ogni build va ricaricato:
-
-```powershell
-scp dist\lynx-stream.exe root@100.101.219.18:/var/www/lynx/lynx-stream.exe
-```
-
-L'exe non contiene né l'indirizzo del server né il token: chi trasmette li scrive nella
-finestra o importa un file `.config`.
-
-Doppio clic: si apre la finestra con tutte le impostazioni, salvate in
-`%APPDATA%\Lynx\streamer.json` (passcode e token in chiaro).
-
-La finestra ha a sinistra l'anteprima grande e a destra il pannello con stanza, link e
-impostazioni. **Vai in diretta** avvia la trasmissione; mentre sei in onda il pannello mostra il
-link da condividere (copia, WhatsApp, Telegram, apri) e i dati dello stream. L'anteprima c'è solo
-per webcam e schede di acquisizione; per schermi e finestre si guarda la stanza dal browser.
-L'anteprima va a schermo intero con il suo pulsante, con `F` o con un doppio clic; `Esc` per
-uscire.
-
-Nella sezione **Server** vanno scritti l'URL del relay (`https://nome:porta`) e il suo token.
-**Pagina per chi guarda** serve solo se la pagina è a un altro indirizzo (per esempio dietro
-nginx sulla 443): è quello usato nel link da condividere. Il certificato deve essere valido.
-
-**Esporta** salva le impostazioni in un file `.config` (passcode e token in chiaro: trattalo
-come una password), **Importa** le rilegge. Il percorso di ffmpeg non viene importato.
-
-Per cambiare il token modifica `lynx.env` sul server, riavvia il relay e ridai agli streamer il
-nuovo valore.
-
-### Da terminale
-
-Con argomenti niente finestra. Compilato senza `package.ps1`, serve `ffmpeg` nel PATH.
-Servono `--server` e il token (`--token` o la variabile `LYNX_TOKEN`).
+From a terminal:
 
 ```powershell
 $env:LYNX_TOKEN = "<token>"
-lynx-stream --server https://stream.tuodominio.it:4433 --room gta6
+lynx-stream --server https://stream.example.com:443 --room myroom
 ```
 
-### Scelta dello schermo
+`lynx-stream --help` lists all options.
 
-Con più schermi, all'avvio lo streamer li elenca e chiede quale condividere
-(Invio = principale):
+### Updating
 
-```
-Screens:
-  [0] DISPLAY1 1920x1080 at (0,0), primary
-  [1] DISPLAY2 1920x1080 at (1920,-383)
-Screen to share [0]:
-```
+On the server run `git pull`, then rebuild and recreate the container (step 3). On the PC run
+`git pull` and `package.ps1`. Update relay and streamer together. With the nginx setup,
+`deploy/deploy.sh relay` does the server part.
 
-`--monitor 1` sceglie senza chiedere. Se l'input non è un terminale (script, servizio)
-si usa il principale. Per cambiare schermo bisogna riavviare lo streamer.
+Server bandwidth is roughly the bitrate of the watched layer × number of viewers.
 
-### Una sola finestra
+## Known limits
 
-Nella finestra dello streamer scegli **Condividi → una finestra** e selezionala dal menu.
-Da terminale: `--window "parte del titolo"` (deve indicare una sola finestra).
+- Streaming needs Windows and an NVIDIA or AMD GPU; watching needs Chrome or Edge.
+- Audio is everything the streamer PC plays, voice chats included: use headphones.
+- One publish token per server, shared by all its streamers.
 
-- Si trasmette solo il contenuto della finestra: ciò che le sta sopra non si vede.
-- L'audio resta quello di tutto il PC; per escluderlo togli la spunta o usa `--no-audio`.
-- Ridotta a icona non produce immagini: gli spettatori vedono l'ultimo frame finché la
-  riapri. Se la chiudi lo streamer si ferma.
-- La dimensione trasmessa è quella all'avvio; ridimensionandola l'immagine viene adattata
-  con bande nere. Per usare la nuova dimensione riavvia lo stream.
-- Minimo 160x120.
+More detail (all options, troubleshooting) is in the [Italian README](README.it.md).
 
-### Webcam e schede di acquisizione
+## Contributing
 
-**Condividi → un dispositivo** trasmette direttamente una sorgente video DirectShow:
-webcam, scheda di acquisizione (console, fotocamera) o videocamera virtuale. Da
-terminale: `--video-device "parte del nome"`.
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-- Il formato è scelto in automatico: almeno 24 fps se possibile, poi la risoluzione più
-  alta, fino agli FPS impostati.
-- Il dispositivo si apre una volta sola: se un altro programma lo sta usando lo streamer
-  si ferma. I livelli di qualità si ridimensionano sulla CPU.
-- L'audio non segue il dispositivo: in **Sorgente audio** scegli il suo ingresso.
-- Mentre trasmetti la finestra mostra l'anteprima (30 fps) e, con **Ascolto** attivo, senti
-  l'ingresso scelto sul dispositivo di uscita predefinito di Windows. Da terminale: `--hear`.
+## License
 
-### Sorgente audio
-
-Di default si trasmette ciò che senti sul dispositivo predefinito di Windows. Nella
-finestra dello streamer, **Sorgente audio** permette di scegliere:
-
-- **Uscita**: tutto ciò che viene riprodotto su quel dispositivo (cuffie, casse, cavo
-  virtuale);
-- **Ingresso**: ciò che registra (microfono, linea, scheda di acquisizione).
-
-Da terminale: `--audio-device "parte del nome"` (un nome inesistente stampa l'elenco).
-Si usa una sola sorgente alla volta. Se il dispositivo scelto non c'è, lo streamer non
-parte, invece di trasmetterne un altro. Per sentire gioco senza le voci di Discord,
-manda il gioco o Discord su un'uscita diversa e scegli quella del gioco.
-
-### Stanze e passcode
-
-- `--password <passcode>` (o variabile `LYNX_PASSWORD`, che non resta visibile nella
-  lista dei processi): chi guarda deve inserirlo. Senza, la stanza è aperta a chiunque
-  ne conosca il nome.
-- `--listed`: la stanza compare nell'elenco "In diretta ora" della pagina viewer, con
-  numero di spettatori e indicazione del passcode. Senza, non è elencata.
-- Il passcode è quello dell'ultimo streamer e resta valido mentre si riconnette (finché
-  c'è almeno un viewer collegato). Se cambia, chi ha quello vecchio viene disconnesso.
-- Contro i tentativi a forza bruta il relay controlla un passcode alla volta per stanza,
-  con 1 s di attesa dopo ogni errore. Usate comunque un passcode non banale.
-
-Server e streamer vanno aggiornati insieme: il protocollo non è compatibile con la
-versione precedente.
-
-### Altre opzioni
-- **Bitrate massimo** (finestra) o `--max-kbps 30000`: tetto del layer a piena
-  risoluzione, da 1 a 80 Mbps. "auto" lo sceglie dalla risoluzione (10 Mbps a 1080p,
-  16 a 1440p, 28 in 4K). Con NVENC è VBR a qualità costante: si sale fino al tetto solo
-  quando serve per restare nitidi.
-- **Buffer anti-scatti** (finestra) o `--buffer-ms 150`: i viewer trattengono video e
-  audio per quel tempo, così i frame in ritardo arrivano comunque in orario. Predefinito
-  150 ms, massimo 1000; `0` lo spegne (minimo ritardo). Non evita i blocchi dovuti a una
-  rete che non regge il bitrate. Richiede relay aggiornato.
-- `--layers "source:28000,1080:10000,720:4000,480:1500"`: bitrate in kbps per layer.
-  Upload necessario ≈ somma dei bitrate.
-- `--codec h264`: per GPU senza encoder AV1 (+1 frame di latenza).
-- `--encoder amf`: GPU AMD.
-- `--fps 60`, `--gop-sec 2`, `--audio-kbps 64`, `--no-audio`.
-
-Cattura lo schermo intero (il gioco in fullscreen senza bordi o in finestra
-funziona; anche l'anteprima di una capture card per le console).
-
-## Viewer
-
-`https://stream.tuodominio.it/?room=gta6` su Chrome o Edge (serve WebTransport + WebCodecs):
-il link apre direttamente la stanza. Il browser tiene l'audio spento finché non si clicca
-sulla pagina. Se la stanza è protetta, inserisci il passcode (non finisce mai nell'URL).
-
-In alto si scrive il nome di una stanza; a sinistra e nella pagina iniziale ci sono le stanze
-pubbliche in diretta. Per quelle aperte la pagina iniziale mostra un'anteprima: entra un
-istante come spettatore e decodifica un keyframe del layer più piccolo, ogni 30 s. Per quelle
-con passcode non riceve alcuna immagine (solo un segnaposto sfocato). Il numero di spettatori
-si vede solo per le stanze pubbliche.
-
-Nel player: volume, qualità (Auto oppure un layer fisso), statistiche (`I`), finestrella
-flottante (`P`), modalità teatro (`T`), schermo intero (`F` o doppio clic); `M` muto, frecce
-su/giù per il volume. Volume e qualità vengono ricordati dal browser, e lo schermo resta
-acceso mentre si guarda.
-
-## Test in locale
-
-```powershell
-lynx-server --token test --http-port 8080
-lynx-stream --server https://127.0.0.1:4433 --room test --token test --cert-hash <hash stampato dal server>
-```
-Poi apri `http://localhost:8080/?room=test`.
-
-## Limiti noti
-
-- L'audio è tutto quello che esce dalle casse dello streamer, comprese le voci di Discord:
-  chi è nella stessa chiamata si risente in ritardo. Usate le cuffie e, se serve, `--no-audio`.
-- Se guardi la stanza sullo stesso PC che streamma, l'audio va in loop (eco): per i test
-  in locale usa `--no-audio` o abbassa a zero il volume del viewer.
-- Un processo ffmpeg per layer: più sessioni di cattura nello stesso processo si
-  rallentano a vicenda (misurato: 7 fps invece di 60). Lo scaling avviene nella cattura, su GPU.
-- Il frame rate è variabile: se lo schermo è fermo non si inviano frame (banda zero).
-- Nel cambio automatico di layer si aspetta il keyframe successivo (al massimo `--gop-sec`).
-- Il pannello browser integrato dell'app Claude rallenta il disegno quando non è in primo
-  piano: per giudicare la fluidità usa Chrome o Edge.
-- Il tetto di bitrate è fisso per layer: l'adattamento alla rete avviene cambiando layer.
-- Schermo del tutto fermo = nessun frame nuovo: l'immagine resta quella dell'ultimo frame
-  codificato, finché qualcosa si muove.
+[MIT](LICENSE): use, modify and redistribute as you like. ffmpeg, bundled by `package.ps1`, keeps
+its own license (GPLv3).

@@ -7,7 +7,6 @@ Tra parentesi le parti toccate (un cambio al relay richiede di riavviarlo).
 
 - [ ] Primo deploy del relay da GitHub (`deploy.sh relay`), a stream finito. L'immagine Docker
       nuova non è mai stata costruita.
-- [ ] Dopo il deploy, non usare più `/opt/lynx` sul server (copia manuale vecchia).
 - [ ] Provare sul sito vero: attivazione audio da link diretto, schermo intero, schermo che resta
       acceso, finestrella flottante con video in movimento.
 - [ ] Confermare sulla scheda di acquisizione che il warning "Non-monotonic DTS" non ricompare.
@@ -86,8 +85,9 @@ Misurare prima di cambiare, soprattutto il buffer.
 
 - [ ] **M** Server installabile con un comando, certificato automatico.
 - [x] **M** Indirizzo del server scelto nello streamer. (streamer)
-- [ ] **P** Licenza, e rispetto della GPLv3 di ffmpeg incluso nell'exe.
-- [ ] **P** README in inglese.
+- [x] **P** Licenza del progetto (MIT).
+- [ ] **P** Rispettare la GPLv3 di ffmpeg quando si distribuisce l'exe.
+- [x] **P** README in inglese.
 - [ ] **M** Prima di rendere pubblico il repo: togliere indirizzi e dominio del server, anche
       dalla cronologia.
 - [ ] **P** Scegliere un altro nome: "Lynx" è già un browser.
@@ -95,7 +95,7 @@ Misurare prima di cambiare, soprattutto il buffer.
 
 ## Automazione
 
-- [ ] **P** Test eseguiti da GitHub Actions a ogni push.
+- [x] **P** Test eseguiti da GitHub Actions a ogni push.
 - [ ] **M** Exe compilato e pubblicato come release da GitHub (ora si compila sul PC e si copia
       sul server).
 - [ ] **P** Pubblicazione automatica della pagina: il server controlla GitHub da solo.

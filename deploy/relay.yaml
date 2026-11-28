@@ -1,5 +1,6 @@
-# Lynx relay on lynx.francescocogliandro.com. Needs the certificate first:
-#   certbot certonly --nginx -d lynx.francescocogliandro.com --deploy-hook "docker restart lynx"
+# Lynx relay behind an existing nginx. Needs LYNX_DOMAIN in deploy/.env (see .env.example)
+# and its certificate:
+#   certbot certonly --nginx -d <your domain> --deploy-hook "docker restart lynx"
 name: lynx
 services:
   lynx:
@@ -12,11 +13,11 @@ services:
     entrypoint:
       - lynx-server
       - --port=4433
-      - --cert=/etc/letsencrypt/live/lynx.francescocogliandro.com/fullchain.pem
-      - --key=/etc/letsencrypt/live/lynx.francescocogliandro.com/privkey.pem
+      - --cert=/etc/letsencrypt/live/${LYNX_DOMAIN:?set LYNX_DOMAIN in deploy/.env}/fullchain.pem
+      - --key=/etc/letsencrypt/live/${LYNX_DOMAIN}/privkey.pem
     # Only this domain's certificate, not every private key on the host.
     volumes:
-      - /etc/letsencrypt/live/lynx.francescocogliandro.com:/etc/letsencrypt/live/lynx.francescocogliandro.com:ro
-      - /etc/letsencrypt/archive/lynx.francescocogliandro.com:/etc/letsencrypt/archive/lynx.francescocogliandro.com:ro
+      - /etc/letsencrypt/live/${LYNX_DOMAIN}:/etc/letsencrypt/live/${LYNX_DOMAIN}:ro
+      - /etc/letsencrypt/archive/${LYNX_DOMAIN}:/etc/letsencrypt/archive/${LYNX_DOMAIN}:ro
     logging:
       options: { max-size: "10m", max-file: "3" }

@@ -2,6 +2,10 @@
 name = "lynx"
 version = "0.1.0"
 edition = "2024"
+description = "Self-hosted low-latency screen streaming: Windows streamer, relay server, browser viewer"
+license = "MIT"
+repository = "https://github.com/InfinitySoftware-House/lynx"
+publish = false
 
 [dependencies]
 anyhow = "1.0.105"

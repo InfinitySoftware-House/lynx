@@ -1,0 +1,46 @@
+# Contributing
+
+Issues and pull requests are welcome, in English or Italian. For large changes, open an issue
+first. Ideas to start from are in [TODO.md](TODO.md) (Italian).
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/lib.rs` | code shared by relay and streamer |
+| `src/bin/lynx-server.rs` | relay (Linux, also runs on Windows) |
+| `src/bin/lynx-stream.rs`, `src/gui.rs` | streamer and its window (Windows) |
+| `static/index.html` | viewer page, embedded in the relay |
+| `deploy/` | Docker Compose files and deploy script |
+
+## Build and test
+
+You need stable Rust (edition 2024). On Windows also the Visual Studio C++ Build Tools, and
+`ffmpeg` in `PATH` to actually stream.
+
+```sh
+cargo test
+```
+
+Run everything locally:
+
+```sh
+cargo run --bin lynx-server -- --token test --http-port 8080
+```
+
+```sh
+cargo run --bin lynx-stream -- --server https://127.0.0.1:4433 --room test --token test --cert-hash <hash printed by the server>
+```
+
+Then open `http://localhost:8080/?room=test` in Chrome or Edge.
+
+## Pull requests
+
+- Keep each pull request about one thing, and run `cargo test` first.
+- Add a test for new logic.
+- If you change the protocol between streamer, relay and viewer, say so: they are updated together.
+- A deliberate simplification gets a `shortcut:` comment saying its limit and when to revisit it.
+- The streamer window is currently in Italian.
+- Never commit tokens, passcodes, `.config` files or your own server addresses.
+
+By contributing you agree that your work is released under the [MIT license](LICENSE).

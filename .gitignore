@@ -5,3 +5,6 @@
 /lynx.env
 # configurazioni esportate: contengono token e passcode
 *.config
+
+# per-server settings
+.env
