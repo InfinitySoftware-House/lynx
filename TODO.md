@@ -95,7 +95,7 @@ Misurare prima di cambiare, soprattutto il buffer.
 
 ## Automazione
 
-- [x] **P** Test eseguiti da GitHub Actions a ogni push.
+- [ ] **P** Test eseguiti da GitHub Actions a ogni push.
 - [ ] **M** Exe compilato e pubblicato come release da GitHub (ora si compila sul PC e si copia
       sul server).
 - [ ] **P** Pubblicazione automatica della pagina: il server controlla GitHub da solo.
