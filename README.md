@@ -51,6 +51,24 @@ docker run -d --network host --env-file /root/lynx.env \
 Senza `--cert/--key` il server genera un certificato self-signed (valido 14 giorni)
 e stampa l'hash da passare allo streamer: va bene solo per i test.
 
+### Pubblicare il relay (da GitHub)
+
+Su `lynx.francescocogliandro.com` il relay usa [deploy/relay.yaml](deploy/relay.yaml). Sul PC:
+commit e `git push`. Poi:
+
+```powershell
+ssh root@100.101.219.18 /opt/lynx-repo/deploy/deploy.sh relay
+```
+
+Lo script scarica `main` e costruisce l'immagine mentre il relay vecchio continua a funzionare;
+se è cambiata lo riavvia (gli stream si interrompono per qualche secondo) e controlla che
+risponda. L'immagine sostituita resta come `lynx:previous`. Per tornare indietro, sul server:
+
+```sh
+docker tag lynx:previous lynx
+docker compose -f /opt/lynx-repo/deploy/relay.yaml up -d --no-build
+```
+
 ### Pubblicare la pagina (da GitHub)
 
 La pagina si aggiorna senza riavviare il relay: un container a parte (`lynx-web`, nginx su
