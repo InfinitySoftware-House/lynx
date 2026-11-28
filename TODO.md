@@ -1,0 +1,112 @@
+# TODO
+
+Cose da aggiungere e migliorare. Impegno indicativo: **P** piccolo, **M** medio, **G** grande.
+Tra parentesi le parti toccate (un cambio al relay richiede di riavviarlo).
+
+## Da fare presto
+
+- [ ] Primo deploy del relay da GitHub (`deploy.sh relay`), a stream finito. L'immagine Docker
+      nuova non è mai stata costruita.
+- [ ] Dopo il deploy, non usare più `/opt/lynx` sul server (copia manuale vecchia).
+- [ ] Provare sul sito vero: attivazione audio da link diretto, schermo intero, schermo che resta
+      acceso, finestrella flottante con video in movimento.
+- [ ] Confermare sulla scheda di acquisizione che il warning "Non-monotonic DTS" non ricompare.
+
+## Da indagare
+
+- [ ] Viewer fermo su "In attesa del primo fotogramma" con immagine immobile: visto una volta,
+      non riprodotto. Ipotesi: fotogrammi arrivati prima delle informazioni sullo stream e
+      scartati. (pagina)
+- [ ] `audio capture error: A buffer underrun or overrun occurred` visto una volta all'avvio con
+      un dispositivo a 96 kHz e 8 canali. (streamer)
+
+## Fluidità e latenza
+
+Misurare prima di cambiare, soprattutto il buffer.
+
+- [ ] **P** Blocco al cambio di qualità: un delta che arriva al relay prima del suo keyframe viene
+      scartato e il viewer lo aspetta a lungo. Rimandare i delta dalla cache e far saltare il
+      buco al viewer dopo un timeout breve. (relay `Fwd::on_packet`, pagina)
+- [ ] **P** Fotogrammi scartati in silenzio quando la coda di invio è piena: il numero di sequenza
+      è assegnato dopo, quindi nessuno nota il buco e l'immagine si corrompe fino al keyframe
+      successivo. Segnalare lo scarto e ripartire da un keyframe. (streamer `read_layer`)
+- [ ] **M** Timestamp presi all'uscita dell'encoder invece che dalla cattura: le sue irregolarità
+      finiscono nella riproduzione. Usare i PTS dell'header IVF (solo AV1). (streamer `read_layer`)
+- [ ] **P** Keyframe più dolci: il VBV è di 200 ms contro un buffer predefinito di 150 ms; provare
+      100 ms. (streamer `encoder_args`)
+- [ ] **P** Preset dell'encoder più leggero quando la GPU è occupata dal gioco (ora `auto` usa p7
+      fino a 1440p). (streamer)
+- [ ] **M** Audio: recuperare più di un pacchetto perso, gestire meglio i pacchetti arrivati a
+      raffica e la deriva tra gli orologi dei due PC; mostrare contatori nelle statistiche.
+      (pagina, streamer)
+- [ ] **G** Relay che inoltra i fotogrammi a pezzi invece di aspettarli interi. (relay)
+
+## Funzionalità
+
+### Prima scelta
+
+- [ ] **G** Audio senza Discord: scegliere "solo questo gioco" o "tutto tranne Discord" con la
+      cattura audio per applicazione di Windows (fattibilità da verificare). Oggi chi è in
+      chiamata si risente in ritardo. (streamer)
+- [ ] **P** Pausa privacy: un tasto mostra una schermata di pausa mentre si scrivono password o si
+      leggono messaggi. (streamer)
+- [ ] **P** Avviso "sono in diretta" su Discord, con link alla stanza. (streamer o relay)
+- [ ] **P** Avviso di nuova versione nello streamer, con link per scaricarla. (streamer, server)
+
+### Chi streamma
+
+- [ ] **M** Spettatori collegati e qualità che ricevono, visibili nello streamer. (relay, streamer)
+- [ ] **P** Scorciatoia globale per avvio e stop senza uscire dal gioco. (streamer)
+- [ ] **P** Copiare il link di invito dalla finestra. (streamer)
+- [ ] **M** Registrazione su disco mentre si trasmette. (streamer)
+- [ ] **M** Test di rete: misurare l'upload verso il server e consigliare il bitrate.
+- [ ] **M** Salute dello stream: banda usata e fotogrammi persi, con avviso se la rete non regge.
+
+### Chi guarda
+
+- [ ] **M** Multivisione: due o quattro stream affiancati, audio da quello selezionato. (pagina)
+- [ ] **M** Titolo e gioco sotto il player e nelle anteprime. (streamer, relay, pagina)
+- [ ] **M** Salvare gli ultimi 30 secondi; da provare quanto pesa sul PC di chi guarda. (pagina)
+- [ ] **M** Rivedere gli ultimi secondi e tornare in diretta. (pagina)
+- [ ] **M** Anteprima sfocata vera per le stanze con passcode (ora è un segnaposto): lo streamer
+      manda una miniatura già sfocata. (streamer, relay, pagina)
+- [ ] **P** Riconnessione rapida dopo un riavvio del relay: avvisare i collegati prima di
+      chiudersi. Oggi, con chiusura forzata, lo streamer torna dopo circa 16 s. (relay)
+
+## Sicurezza e privacy
+
+- [ ] **G** Cifratura end-to-end con il passcode: il relay inoltra senza poter vedere il video
+      (fattibilità da verificare).
+- [ ] **M** Chiavi separate e revocabili per ogni streamer. Oggi il token è dentro l'exe, che si
+      scarica pubblicamente: chiunque può estrarlo e trasmettere sul server.
+- [ ] **P** Passcode salvato cifrato (DPAPI) invece che in chiaro in `streamer.json`. (streamer)
+- [ ] **P** Limite ai tentativi di passcode per indirizzo, così chi prova a indovinare non
+      rallenta gli spettatori veri. (relay)
+
+## Progetto per altri
+
+- [ ] **M** Server installabile con un comando, certificato automatico.
+- [ ] **M** Indirizzo del server scelto nello streamer (ora è fisso nel codice).
+- [ ] **P** Licenza, e rispetto della GPLv3 di ffmpeg incluso nell'exe.
+- [ ] **P** README in inglese.
+- [ ] **M** Prima di rendere pubblico il repo: togliere indirizzi e dominio del server, anche
+      dalla cronologia.
+- [ ] **P** Scegliere un altro nome: "Lynx" è già un browser.
+- [ ] Far provare l'installazione a 3–5 persone prima di investirci molto.
+
+## Automazione
+
+- [ ] **P** Test eseguiti da GitHub Actions a ogni push.
+- [ ] **M** Exe compilato e pubblicato come release da GitHub (ora si compila sul PC e si copia
+      sul server).
+- [ ] **P** Pubblicazione automatica della pagina: il server controlla GitHub da solo.
+
+## Limiti accettati per ora
+
+Annotati nel codice con `shortcut:`.
+
+- Ascolto diretto: gli orologi dei due dispositivi audio non sono allineati, raro clic.
+- Anteprima nello streamer a 30 fps.
+- H.264: un fotogramma di latenza in più rispetto ad AV1.
+- Certificato self-signed (solo test): vale 14 giorni.
+- Spettatori solo su Chrome o Edge; streamer solo Windows con GPU NVIDIA o AMD.
