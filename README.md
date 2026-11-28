@@ -32,6 +32,195 @@ Uno streamma, gli altri guardano dal browser.
   e si tiene al massimo un frame per slot di 1/60 s, in base all'orologio reale.
 - **Cache del GOP** sul relay: chi entra vede subito l'immagine, anche a schermo fermo.
 
+## Tutorial: configurare tutto da zero
+
+Alla fine avrai il relay su un tuo server, lo streamer sul PC Windows e un link da mandare a
+chi guarda. Sostituisci ovunque `stream.tuodominio.it` con il tuo dominio.
+
+### Cosa serve
+
+- un server Linux con IP pubblico (gli esempi usano Debian o Ubuntu, da `root`);
+- un dominio, con un record DNS `A` (ed eventualmente `AAAA`) che punta al server;
+- un PC Windows con GPU NVIDIA o AMD per trasmettere;
+- Chrome o Edge per guardare.
+
+### 1. Prepara il server
+
+Apri nel firewall (anche in quello del provider) le porte **80/TCP** (solo per il certificato),
+**443/TCP** (la pagina) e **443/UDP** (video e audio). Senza la 443 UDP la pagina si apre ma
+lo stream non arriva.
+
+Installa Docker, certbot e git:
+
+```sh
+curl -fsSL https://get.docker.com | sh
+apt install -y certbot git
+```
+
+### 2. Ottieni il certificato
+
+La porta 80 deve essere libera (se sul server c'è già un sito, vedi
+[Server che ha già nginx](#server-che-ha-già-nginx)).
+
+```sh
+certbot certonly --standalone -d stream.tuodominio.it --deploy-hook "docker restart lynx"
+```
+
+`--deploy-hook` riavvia il relay a ogni rinnovo, così carica il certificato nuovo.
+
+### 3. Crea il token
+
+Il token è la password che autorizza a **trasmettere**. Non serve per guardare.
+
+```sh
+(umask 077; echo "LYNX_TOKEN=$(openssl rand -hex 24)" > /root/lynx.env)
+cat /root/lynx.env
+```
+
+Copia il valore dopo `=`: servirà nello streamer. Usa solo lettere, numeri, `-` e `_`.
+
+### 4. Avvia il relay
+
+Clona questo repository (se è privato serve una chiave SSH autorizzata) e avvia:
+
+```sh
+git clone <url-del-repository> lynx
+cd lynx
+docker build -t lynx .
+docker run -d --name lynx --restart unless-stopped --network host \
+  --env-file /root/lynx.env -v /etc/letsencrypt:/etc/letsencrypt:ro lynx \
+  --cert /etc/letsencrypt/live/stream.tuodominio.it/fullchain.pem \
+  --key  /etc/letsencrypt/live/stream.tuodominio.it/privkey.pem
+```
+
+La prima compilazione richiede alcuni minuti. Controlla:
+
+```sh
+docker logs lynx
+curl https://stream.tuodominio.it/config
+```
+
+Il secondo comando deve rispondere con `"port":443`.
+
+### 5. Prepara lo streamer (PC Windows)
+
+Aggiorna il driver della GPU, poi installa gli strumenti di compilazione:
+
+```powershell
+winget install Rustlang.Rustup
+```
+
+```powershell
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+```powershell
+winget install Git.Git
+```
+
+```powershell
+winget install Gyan.FFmpeg
+```
+
+Chiudi e riapri il terminale, clona il repository e dalla sua cartella esegui:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File package.ps1
+```
+
+Il risultato è `dist\lynx-stream.exe`: contiene ffmpeg e basta copiarlo sul PC che trasmette.
+Non contiene indirizzo né token.
+
+### 6. Configura lo streamer
+
+Apri `lynx-stream.exe` con un doppio clic. Nella sezione **Server**, in fondo al pannello:
+
+| Campo | Cosa scrivere |
+|---|---|
+| URL | `https://stream.tuodominio.it:443` |
+| Token | il valore copiato al passo 3 |
+| Pagina per chi guarda | vuoto (serve solo [con nginx](#server-che-ha-già-nginx)) |
+
+Poi, dall'alto:
+
+1. **Stanza**: un nome (lettere, numeri, `-`, `_`) e, consigliato, un passcode per chi guarda.
+2. **Sorgente video**: schermo, finestra oppure dispositivo (webcam, scheda di acquisizione).
+3. **Audio**: lascia quello predefinito di Windows o scegli un altro ingresso o uscita.
+4. **Qualità**: parti con bitrate `auto`. L'upload necessario è circa la somma dei livelli:
+   a 1080p quasi 16 Mbps. Con una linea più lenta abbassa il bitrate massimo e riduci i
+   **Layer** nelle impostazioni avanzate, per esempio `source:5000,480:1200`.
+5. GPU AMD: nelle impostazioni avanzate scegli encoder `amf`. GPU senza encoder AV1: codec
+   `h264`.
+
+Premi **Vai in diretta**. Lo stato in alto diventa **In diretta** quando il relay accetta la
+connessione.
+
+### 7. Condividi e guarda
+
+Usa **Copia link** (o WhatsApp, Telegram) e manda il link, per esempio
+`https://stream.tuodominio.it:443/?room=gta6`. Chi guarda lo apre in Chrome o Edge, inserisce
+il passcode se c'è e clicca sulla pagina per attivare l'audio. Prova da un altro dispositivo,
+meglio se su un'altra rete.
+
+### 8. Salva o passa la configurazione
+
+**Esporta…** crea un file `.config` con tutte le impostazioni; su un altro PC basta
+**Importa…**. Il file contiene **token e passcode in chiaro**: passalo solo a chi deve poter
+trasmettere, con un canale privato, e non metterlo nel repository (`*.config` è già escluso da
+git). Se non vuoi dare il tuo passcode, svuota il campo prima di esportare.
+
+### Server che ha già nginx
+
+Se le porte 80 e 443 sono occupate da nginx, il relay usa la **4433**: nginx serve la pagina
+sulla 443, video e audio vanno direttamente al relay. Apri la **4433/UDP**.
+
+1. Certificato: `certbot certonly --nginx -d stream.tuodominio.it --deploy-hook "docker restart lynx"`.
+2. In [deploy/relay.yaml](deploy/relay.yaml) sostituisci il dominio con il tuo, poi dalla
+   cartella del repository: `docker compose -f deploy/relay.yaml up -d --build`.
+3. Nel blocco `server` di nginx per quel dominio (con `listen 443 ssl` e lo stesso
+   certificato) aggiungi, poi ricarica con `nginx -t && systemctl reload nginx`:
+
+   ```nginx
+   location / {
+       proxy_pass https://127.0.0.1:4433;
+   }
+   ```
+
+4. Nello streamer: URL `https://stream.tuodominio.it:4433`, Pagina per chi guarda
+   `https://stream.tuodominio.it`.
+
+### Aggiornare
+
+Sul server, nella cartella del repository (con nginx basta
+`git pull` e il comando `docker compose` del punto 2):
+
+```sh
+git pull
+docker build -t lynx .
+docker rm -f lynx
+# poi di nuovo il comando "docker run" del passo 4
+```
+
+Sul PC: `git pull` e `package.ps1`. Relay e streamer vanno aggiornati insieme.
+
+Per **cambiare il token** (per esempio se è finito in mani sbagliate): ricrea `lynx.env`,
+ricrea il container (`docker restart` non rilegge il file: `docker rm -f lynx` e `docker run`,
+oppure `docker compose -f deploy/relay.yaml up -d --force-recreate`) e scrivi il nuovo valore
+negli streamer.
+
+### Se qualcosa non va
+
+I messaggi dello streamer si leggono con **Mostra messaggi**, sopra il tasto di avvio.
+
+| Sintomo | Cosa controllare |
+|---|---|
+| **Vai in diretta** è spento | il testo sopra il tasto dice quale campo manca o è sbagliato |
+| `connect failed` ripetuto | URL e porta, DNS, porta UDP aperta, certificato valido, token uguale a quello del server (`docker logs lynx` segnala `bad token`) |
+| La pagina si apre ma non arriva il video | porta UDP chiusa nel firewall, oppure rete di chi guarda che blocca UDP |
+| Lo streamer si ferma subito | apri i messaggi: encoder non adatto alla GPU, codec AV1 non supportato, dispositivo già in uso |
+| Video a scatti | upload insufficiente: abbassa bitrate e layer, o aumenta il buffer anti-scatti |
+| Eco | usa le cuffie; non guardare la stanza sullo stesso PC che trasmette |
+
 ## Server (VPS Linux)
 
 Servono un dominio e un certificato vero (es. `certbot certonly --standalone -d stream.tuodominio.it`).
@@ -45,8 +234,12 @@ docker run -d --network host --env-file /root/lynx.env \
   --key  /etc/letsencrypt/live/stream.tuodominio.it/privkey.pem
 ```
 
-`lynx.env` contiene il token (`LYNX_TOKEN=...`), lo stesso incluso negli streamer: lo crea
-`package.ps1` al primo avvio, va copiato sul server. È segreto.
+`lynx.env` contiene il token (`LYNX_TOKEN=...`) che gli streamer devono presentare. È segreto.
+Si crea una volta sul server:
+
+```sh
+(umask 077; echo "LYNX_TOKEN=$(openssl rand -hex 24)" > /root/lynx.env)
+```
 
 Senza `--cert/--key` il server genera un certificato self-signed (valido 14 giorni)
 e stampa l'hash da passare allo streamer: va bene solo per i test.
@@ -125,29 +318,37 @@ Download pubblico: https://lynx.francescocogliandro.com/streamer-download (file
 scp dist\lynx-stream.exe root@100.101.219.18:/var/www/lynx/lynx-stream.exe
 ```
 
-Essendo pubblico, chiunque abbia il link ottiene anche il token: in caso di abusi cambialo
-(vedi sotto) e ricarica l'exe, oppure rimuovi il blocco `streamer-download` da nginx.
+L'exe non contiene né l'indirizzo del server né il token: chi trasmette li scrive nella
+finestra o importa un file `.config`.
 
 Doppio clic: si apre la finestra con tutte le impostazioni, salvate in
-`%APPDATA%\Lynx\streamer.json` (passcode in chiaro).
+`%APPDATA%\Lynx\streamer.json` (passcode e token in chiaro).
 
 La finestra ha a sinistra l'anteprima grande e a destra il pannello con stanza, link e
 impostazioni. **Vai in diretta** avvia la trasmissione; mentre sei in onda il pannello mostra il
 link da condividere (copia, WhatsApp, Telegram, apri) e i dati dello stream. L'anteprima c'è solo
 per webcam e schede di acquisizione; per schermi e finestre si guarda la stanza dal browser.
+L'anteprima va a schermo intero con il suo pulsante, con `F` o con un doppio clic; `Esc` per
+uscire.
 
-Il token è incluso nell'exe, uguale per tutti: chi ha l'exe può estrarlo e trasmettere sul
-server. Per cambiarlo cancella `lynx.env`, riesegui `package.ps1`, aggiorna il server e
-ridistribuisci l'exe.
+Nella sezione **Server** vanno scritti l'URL del relay (`https://nome:porta`) e il suo token.
+**Pagina per chi guarda** serve solo se la pagina è a un altro indirizzo (per esempio dietro
+nginx sulla 443): è quello usato nel link da condividere. Il certificato deve essere valido.
+
+**Esporta** salva le impostazioni in un file `.config` (passcode e token in chiaro: trattalo
+come una password), **Importa** le rilegge. Il percorso di ffmpeg non viene importato.
+
+Per cambiare il token modifica `lynx.env` sul server, riavvia il relay e ridai agli streamer il
+nuovo valore.
 
 ### Da terminale
 
 Con argomenti niente finestra. Compilato senza `package.ps1`, serve `ffmpeg` nel PATH.
-Il server è fissato nel codice (`--server`, nascosto, serve solo per i test in locale).
-Senza `package.ps1` il token non è incluso: passa `--token` o `LYNX_TOKEN`.
+Servono `--server` e il token (`--token` o la variabile `LYNX_TOKEN`).
 
 ```powershell
-lynx-stream --room gta6
+$env:LYNX_TOKEN = "<token>"
+lynx-stream --server https://stream.tuodominio.it:4433 --room gta6
 ```
 
 ### Scelta dello schermo

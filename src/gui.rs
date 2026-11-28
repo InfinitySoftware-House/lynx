@@ -3,8 +3,9 @@
 
 use std::{
     collections::VecDeque,
+    ffi::OsString,
     io::{BufRead, BufReader, Read},
-    os::windows::process::CommandExt,
+    os::windows::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -16,15 +17,21 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Stroke, StrokeKind, TextStyle, pos2, vec2,
 };
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::System::{Console::FreeConsole, Threading::CREATE_NO_WINDOW};
+use windows_sys::Win32::{
+    System::{Console::FreeConsole, Threading::CREATE_NO_WINDOW},
+    UI::{
+        Controls::Dialogs::{
+            GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OPENFILENAMEW,
+        },
+        WindowsAndMessaging::GetForegroundWindow,
+    },
+};
 
 use crate::win::AudioDevice;
 
 const MAX_MBPS: u32 = 80;
 const MAX_BUFFER_MS: u32 = 1000;
 
-/// Where viewers watch: the relay's page, `?room=` opens a room directly.
-const VIEWER: &str = "https://lynx.francescocogliandro.com";
 /// Width of the right-hand panel with the stream's information and controls.
 const SIDE_WIDTH: f32 = 400.0;
 
@@ -42,6 +49,12 @@ const LIVE: Color32 = Color32::from_rgb(0x5e, 0xd3, 0x8c);
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
+    /// Relay URL, `https://host:port`.
+    server: String,
+    /// Address of the page viewers open, empty = the relay's own.
+    page: String,
+    /// Publish token, the same the relay was started with.
+    token: String,
     room: String,
     password: String,
     listed: bool,
@@ -81,6 +94,9 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            server: String::new(),
+            page: String::new(),
+            token: String::new(),
             room: String::new(),
             password: String::new(),
             listed: false,
@@ -110,20 +126,41 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Selects the window with the saved title, if one is open.
+    fn find_window(&mut self) {
+        self.hwnd = crate::win::windows().into_iter().find(|w| w.title == self.window_title).map_or(0, |w| w.handle);
+    }
+
     fn room_ok(&self) -> bool {
         let room = self.room.trim();
         (1..=64).contains(&room.len()) && room.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     }
 
+    /// Where viewers watch: `?room=` opens a room directly.
+    fn page(&self) -> &str {
+        let page = trimmed(&self.page);
+        if page.is_empty() { trimmed(&self.server) } else { page }
+    }
+
     /// Link that opens the room in the viewer page. Never holds the passcode.
     fn link(&self) -> Option<String> {
-        self.room_ok().then(|| format!("{VIEWER}/?room={}", self.room.trim()))
+        (self.room_ok() && url_ok(self.page())).then(|| format!("{}/?room={}", self.page(), self.room.trim()))
     }
 
     /// What still prevents starting, if anything.
     fn problem(&self) -> Option<&'static str> {
         if !self.room_ok() {
             Some("Stanza: da 1 a 64 caratteri tra lettere, numeri, - e _.")
+        } else if trimmed(&self.server).is_empty() {
+            Some("Scrivi l'URL del server nella sezione Server.")
+        } else if !url_ok(trimmed(&self.server)) {
+            Some("Server: scrivi https://nome:porta, senza altro.")
+        } else if !url_ok(self.page()) {
+            Some("Pagina: scrivi https://nome, senza altro.")
+        } else if self.token.trim().is_empty() {
+            Some("Scrivi il token nella sezione Server.")
+        } else if !self.token.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            Some("Token: solo lettere, numeri, - e _.")
         } else if self.share_device && self.video_device.is_empty() {
             Some("Scegli il dispositivo video.")
         } else if self.share_window && !self.share_device && self.hwnd == 0 {
@@ -133,11 +170,12 @@ impl Settings {
         }
     }
 
-    /// The streamer command. The passcode goes in the environment, not in the visible command
-    /// line; the token is the built-in one, whatever this PC has in LYNX_TOKEN.
+    /// The streamer command. Passcode and token go in the environment, not in the visible command
+    /// line, and replace whatever this PC has there.
     fn command(&self, exe: &Path) -> Command {
         let mut c = Command::new(exe);
         c.args([
+            format!("--server={}", trimmed(&self.server)),
             format!("--room={}", self.room.trim()),
             if self.share_device {
                 format!("--video-device={}", self.video_device)
@@ -174,7 +212,7 @@ impl Settings {
                 c.arg("--hear");
             }
         }
-        c.env_remove("LYNX_TOKEN").env_remove("LYNX_PASSWORD");
+        c.env("LYNX_TOKEN", self.token.trim()).env_remove("LYNX_PASSWORD");
         if !self.password.is_empty() {
             c.env("LYNX_PASSWORD", &self.password);
         }
@@ -182,20 +220,74 @@ impl Settings {
     }
 }
 
+/// An address as typed, without spaces around or a final slash.
+fn trimmed(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
+}
+
+/// `https://host` or `https://host:port`, nothing else.
+fn url_ok(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b)))
+}
+
 fn settings_path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Lynx").join("streamer.json"))
 }
 
-// shortcut: the passcode is saved in clear text in the user's profile; use DPAPI if the PC
-// is shared with people who must not see it.
+// shortcut: passcode and token are saved in clear text in the user's profile; use DPAPI if the
+// PC is shared with people who must not see them.
 fn save(s: &Settings) -> Result<()> {
     let path = settings_path().context("APPDATA non impostata")?;
     std::fs::create_dir_all(path.parent().unwrap())?;
+    write(s, &path)
+}
+
+fn write(s: &Settings, path: &Path) -> Result<()> {
     // Write aside then rename, so a crash never leaves a half-written file.
-    let tmp = path.with_extension("tmp");
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
     std::fs::rename(tmp, path)?;
     Ok(())
+}
+
+/// Reads an exported file. The ffmpeg path stays this PC's: a file received from someone else
+/// must not choose which program runs.
+fn imported(bytes: &[u8], ffmpeg: &str) -> Result<Settings> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).context("file non leggibile")?;
+    // Every field has a default, so without this any JSON would wipe the settings.
+    anyhow::ensure!(value.get("room").is_some() || value.get("server").is_some(), "non è una configurazione di Lynx");
+    let mut s: Settings = serde_json::from_value(value).context("configurazione non valida")?;
+    s.ffmpeg = ffmpeg.to_string();
+    s.find_window();
+    Ok(s)
+}
+
+/// Windows dialog to choose a .config file; `None` if cancelled.
+fn pick_config(save: bool) -> Option<PathBuf> {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let filter = wide("Configurazione Lynx (*.config)\0*.config\0Tutti i file\0*.*\0");
+    let extension = wide("config");
+    let mut file = vec![0; 32768];
+    if save {
+        let name = wide("lynx.config");
+        file[..name.len()].copy_from_slice(&name);
+    }
+    // SAFETY: zero is valid for every field; the buffers outlive the call and their sizes are right.
+    let chosen = unsafe {
+        let mut o: OPENFILENAMEW = std::mem::zeroed();
+        o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+        o.hwndOwner = GetForegroundWindow();
+        o.lpstrFilter = filter.as_ptr();
+        o.lpstrFile = file.as_mut_ptr();
+        o.nMaxFile = file.len() as u32;
+        o.lpstrDefExt = extension.as_ptr();
+        o.Flags = OFN_NOCHANGEDIR | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST };
+        if save { GetSaveFileNameW(&mut o) } else { GetOpenFileNameW(&mut o) }
+    };
+    let end = file.iter().position(|&c| c == 0)?;
+    (chosen != 0).then(|| OsString::from_wide(&file[..end]).into())
 }
 
 type Log = Arc<Mutex<VecDeque<String>>>;
@@ -262,6 +354,8 @@ struct App {
     log: Log,
     frame: Frame,
     preview: Option<egui::TextureHandle>,
+    /// The preview fills the whole screen.
+    fullscreen: bool,
     show_log: bool,
     /// When the streamer was started, for the time on air.
     started: Option<Instant>,
@@ -383,6 +477,52 @@ impl App {
         });
     }
 
+    /// Which relay to stream to, and the settings as a file to carry elsewhere.
+    fn server(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.s;
+        card(ui, "Server", |ui| {
+            text(ui, "URL", &mut s.server, "https://nome:4433", false);
+            text(ui, "Token", &mut s.token, "lo stesso del server", true);
+            text(ui, "Pagina per chi guarda", &mut s.page, "vuoto = stesso indirizzo del server", false);
+        });
+        let mut export = None;
+        card(ui, "Configurazione", |ui| {
+            let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+            ui.horizontal(|ui| {
+                for (name, save) in [("Esporta…", true), ("Importa…", false)] {
+                    if ui.add_sized([half, 34.0], egui::Button::new(name).corner_radius(10)).clicked() {
+                        export = Some(save);
+                    }
+                }
+            });
+            hint(ui, "Il file .config contiene passcode e token in chiaro.");
+        });
+        if let Some(export) = export {
+            self.transfer(export);
+        }
+    }
+
+    /// Exports the settings to a file chosen by the user, or imports them from one.
+    fn transfer(&mut self, export: bool) {
+        let Some(path) = pick_config(export) else { return };
+        let done = if export {
+            write(&self.s, &path).map(|()| format!("configurazione esportata in {}", path.display()))
+        } else {
+            std::fs::read(&path).map_err(Into::into).and_then(|b| imported(&b, &self.s.ffmpeg)).map(|s| {
+                self.s = s;
+                let server = Some(trimmed(&self.s.server)).filter(|u| !u.is_empty()).unwrap_or("non impostato");
+                format!("configurazione importata, server {server}")
+            })
+        };
+        match done {
+            Ok(message) => push(&self.log, message),
+            Err(e) => {
+                push(&self.log, format!("{}: {e:#}", path.display()));
+                self.show_log = true;
+            }
+        }
+    }
+
     /// Name of what is being shared, for display.
     fn source(&self) -> &str {
         if self.s.share_device {
@@ -396,16 +536,29 @@ impl App {
 
     /// The big preview on the left. Only video devices have a picture: for a screen or a
     /// window the streamer captures on the GPU and sends no preview.
-    fn stage(&self, ui: &mut egui::Ui) {
+    fn stage(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
         let width = avail.x.min(avail.y * 16.0 / 9.0).max(0.0);
         let size = vec2(width, width * 9.0 / 16.0);
         let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
-        let rect = Rect::from_center_size(rect.center(), size);
+        let fitted = Rect::from_center_size(rect.center(), size);
         let live = self.child.is_some();
+        let radius = if self.fullscreen { 0 } else { 14 };
+        let mut toggle = false;
         match &self.preview {
             Some(t) if live => {
-                ui.put(rect, egui::Image::new((t.id(), size)).corner_radius(14));
+                ui.painter().rect_filled(rect, radius, Color32::BLACK);
+                ui.put(fitted, egui::Image::new((t.id(), size)).corner_radius(radius));
+                // Before the button, which has to stay on top.
+                let picture = ui.interact(rect, ui.id().with("preview"), egui::Sense::click());
+                // In full screen the button gets out of the way while the mouse is still.
+                let button = (!self.fullscreen || ui.input(|i| i.pointer.time_since_last_movement()) < 2.0).then(|| {
+                    let corner = Rect::from_min_size(rect.max - vec2(164.0, 48.0), vec2(150.0, 34.0));
+                    let name = if self.fullscreen { "Esci (Esc)" } else { "Schermo intero (F)" };
+                    ui.put(corner, egui::Button::new(name).fill(BG).corner_radius(10))
+                });
+                let (f, esc) = ui.input(|i| (i.key_pressed(egui::Key::F), i.key_pressed(egui::Key::Escape)));
+                toggle = f || (self.fullscreen && esc) || picture.double_clicked() || button.is_some_and(|b| b.clicked());
             }
             _ => {
                 let p = ui.painter();
@@ -424,7 +577,9 @@ impl App {
                 }
             }
         }
-        ui.painter().rect_stroke(rect, 14, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        if !self.fullscreen {
+            ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        }
         if live {
             let on_air = connected(self.log.lock().unwrap().iter());
             let (color, label) = if on_air { (LIVE, "IN DIRETTA") } else { (TEXT, "CONNESSIONE…") };
@@ -434,6 +589,14 @@ impl App {
             p.rect_filled(badge, 6, color);
             p.galley(pos2(badge.min.x + 12.0, badge.min.y + 5.0), galley, BG);
         }
+        if toggle {
+            self.set_fullscreen(ui.ctx(), !self.fullscreen);
+        }
+    }
+
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.fullscreen = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
     }
 
     /// The link to watch the room, and quick ways to send it around.
@@ -445,7 +608,7 @@ impl App {
             note += &format!(" (passcode: {})", self.s.password);
         }
         card(ui, "Condividi", |ui| {
-            let shown = link.as_deref().unwrap_or("Scegli il nome della stanza per avere il link");
+            let shown = link.as_deref().unwrap_or("Completa stanza e server per avere il link");
             egui::Frame::new().fill(FIELD).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let color = if link.is_some() { TEXT } else { DIM };
@@ -518,32 +681,8 @@ impl App {
         });
     }
 
-    /// Go live or stop, what prevents starting, and the streamer's messages.
-    fn footer(&mut self, ui: &mut egui::Ui) {
-        let size = vec2(ui.available_width(), 56.0);
-        if let Some(c) = &mut self.child {
-            let stop = egui::Button::new(RichText::new("Termina la diretta").font(semibold(16.0)).color(ERROR));
-            if ui.add_sized(size, stop.corner_radius(12)).clicked() {
-                drop(c.stdin.take());
-            }
-        } else {
-            let problem = if crate::win::TOKEN.is_empty() {
-                Some("Exe compilato senza token: ricrealo con package.ps1.")
-            } else {
-                self.s.problem()
-            };
-            if let Some(p) = problem {
-                hint(ui, p);
-            }
-            let start = egui::Button::new(RichText::new("Vai in diretta").font(semibold(18.0)).color(BG)).fill(LIVE);
-            let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(12)));
-            if enabled.inner.clicked()
-                && let Err(e) = self.start(ui.ctx())
-            {
-                push(&self.log, format!("{e:#}"));
-                self.show_log = true;
-            }
-        }
+    /// The streamer's messages: the last one, or all of them.
+    fn messages(&mut self, ui: &mut egui::Ui) {
         let log = self.log.lock().unwrap();
         let Some(last) = log.back() else { return };
         let toggle = if self.show_log { "Nascondi messaggi" } else { "Mostra messaggi" };
@@ -561,6 +700,31 @@ impl App {
             });
         } else {
             ui.add(egui::Label::new(RichText::new(last).small().color(DIM)).truncate());
+        }
+    }
+
+    /// The streamer's messages, what prevents starting, and last the button to go live or stop.
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        self.messages(ui);
+        let size = vec2(ui.available_width(), 56.0);
+        if let Some(c) = &mut self.child {
+            let stop = egui::Button::new(RichText::new("Termina la diretta").font(semibold(14.0)).color(ERROR));
+            if ui.add_sized(size, stop.corner_radius(12)).clicked() {
+                drop(c.stdin.take());
+            }
+        } else {
+            let problem = self.s.problem();
+            if let Some(p) = problem {
+                hint(ui, p);
+            }
+            let start = egui::Button::new(RichText::new("Vai in diretta").font(semibold(14.0)).color(BG)).fill(LIVE);
+            let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(12)));
+            if enabled.inner.clicked()
+                && let Err(e) = self.start(ui.ctx())
+            {
+                push(&self.log, format!("{e:#}"));
+                self.show_log = true;
+            }
         }
     }
 }
@@ -705,6 +869,8 @@ fn hint(ui: &mut egui::Ui, what: &str) {
 fn segmented(ui: &mut egui::Ui, value: &mut u8, names: [&str; 3]) {
     egui::Frame::new().fill(FIELD).corner_radius(10).inner_margin(3).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
+        // The row and the buttons must be equally tall, or the buttons sit off centre.
+        ui.spacing_mut().interact_size.y = 30.0;
         let width = (ui.available_width() - 6.0) / 3.0;
         ui.horizontal(|ui| {
             for (i, name) in (0u8..).zip(names) {
@@ -763,6 +929,15 @@ impl eframe::App for App {
                 None => self.preview = Some(ui.ctx().load_texture("preview", image, egui::TextureOptions::LINEAR)),
             }
         }
+        // No picture left to show: back to the window, where the controls are.
+        if self.fullscreen && self.preview.is_none() {
+            self.set_fullscreen(ui.ctx(), false);
+        }
+        if self.fullscreen {
+            let black = egui::Frame::new().fill(Color32::BLACK);
+            egui::CentralPanel::default().frame(black).show(ui, |ui| self.stage(ui));
+            return;
+        }
         let bar = |top, bottom| egui::Frame::new().fill(BG).inner_margin(Margin { left: 20, right: 20, top, bottom });
         egui::Panel::top("header").frame(bar(16, 8)).show_separator_line(false).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -790,6 +965,7 @@ impl eframe::App for App {
                         self.live(ui);
                     } else {
                         self.form(ui);
+                        self.server(ui);
                     }
                 });
             });
@@ -871,8 +1047,8 @@ fn window() -> Result<()> {
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    // Preselect the window shared last time, if one with that title is open.
-    s.hwnd = crate::win::windows().into_iter().find(|w| w.title == s.window_title).map_or(0, |w| w.handle);
+    // Preselect the window shared last time.
+    s.find_window();
     let screens = crate::win::monitors().iter().enumerate().map(|(i, m)| format!("[{i}] {m}")).collect();
     let devices = crate::win::audio_devices();
     let app = App {
@@ -884,6 +1060,7 @@ fn window() -> Result<()> {
         log: Log::default(),
         frame: Frame::default(),
         preview: None,
+        fullscreen: false,
         show_log: false,
         started: None,
         copied: None,
@@ -922,6 +1099,11 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    /// The least that can go live.
+    fn ready() -> Settings {
+        Settings { room: "r".into(), server: "https://h:1".into(), token: "tok".into(), ..Default::default() }
+    }
+
     #[test]
     fn window_settings_are_valid_command_line() {
         let s = Settings {
@@ -929,7 +1111,7 @@ mod tests {
             password: "pw".into(),
             listed: true,
             audio: false,
-            ..Default::default()
+            ..ready()
         };
         assert_eq!(s.problem(), None);
         let c = s.command(Path::new("lynx-stream"));
@@ -938,14 +1120,14 @@ mod tests {
         assert!(!args.iter().any(|a| a == "--preview" || a == "--hear"), "devices only");
         let line = ["lynx-stream".to_string(), "--token=tok".into()].into_iter().chain(args);
         let parsed = crate::win::Args::try_parse_from(line).unwrap();
-        assert_eq!(parsed.server, "https://lynx.francescocogliandro.com:4433");
+        assert_eq!(parsed.server, "https://h:1");
         assert_eq!(parsed.max_kbps, None, "auto sends no limit");
         assert_eq!(parsed.buffer_ms, 150);
-        let off = Settings { room: "r".into(), buffer_ms: 0, ..Default::default() }.command(Path::new("x"));
+        let off = Settings { buffer_ms: 0, ..ready() }.command(Path::new("x"));
         assert!(off.get_args().any(|a| a == "--buffer-ms=0"));
-        let fast = Settings { room: "r".into(), max_mbps: 500, ..Default::default() }.command(Path::new("x"));
+        let fast = Settings { max_mbps: 500, ..ready() }.command(Path::new("x"));
         assert!(fast.get_args().any(|a| a == "--max-kbps=80000"));
-        let one = Settings { room: "r".into(), share_window: true, ..Default::default() };
+        let one = Settings { share_window: true, ..ready() };
         assert!(one.problem().is_some(), "no window chosen yet");
         let one = Settings { hwnd: 42, ..one };
         assert_eq!(one.problem(), None);
@@ -953,7 +1135,7 @@ mod tests {
         let line = ["x".into(), "--token=tok".into()].into_iter().chain(args.get_args().map(|a| a.to_os_string()));
         assert_eq!(crate::win::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap().hwnd, Some(42));
         assert!(!args.get_args().any(|a| a.to_str().unwrap().starts_with("--monitor")));
-        let cam = Settings { room: "r".into(), share_device: true, ..Default::default() };
+        let cam = Settings { share_device: true, ..ready() };
         assert!(cam.problem().is_some(), "no device chosen yet");
         let cam = Settings { video_device: "@device_a".into(), share_window: true, ..cam };
         assert_eq!(cam.problem(), None);
@@ -962,17 +1144,17 @@ mod tests {
         let parsed = crate::win::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap();
         assert_eq!((parsed.video_device.as_deref(), parsed.hwnd), (Some("@device_a"), None));
         assert!(parsed.preview && parsed.hear);
-        let quiet = Settings { audio: false, video_device: "d".into(), share_device: true, ..Default::default() };
+        let quiet = Settings { audio: false, video_device: "d".into(), share_device: true, ..ready() };
         assert!(!quiet.command(Path::new("x")).get_args().any(|a| a == "--hear"), "conflicts with --no-audio");
         let has = |c: &Command, p: &str| c.get_args().any(|a| a.to_str().unwrap().starts_with(p));
-        let mic = Settings { room: "r".into(), audio_device: "wasapi:{1}".into(), ..Default::default() };
+        let mic = Settings { audio_device: "wasapi:{1}".into(), ..ready() };
         let chosen = mic.command(Path::new("x"));
         assert!(has(&chosen, "--audio-device=wasapi:{1}") && !has(&chosen, "--no-audio"));
         let muted = Settings { audio: false, ..mic }.command(Path::new("x"));
         assert!(has(&muted, "--no-audio") && !has(&muted, "--audio-device"), "the two flags conflict");
         let env: Vec<_> = c.get_envs().collect();
         assert!(env.contains(&("LYNX_PASSWORD".as_ref(), Some("pw".as_ref()))));
-        assert!(env.contains(&("LYNX_TOKEN".as_ref(), None)), "PC variable must not override the built-in token");
+        assert!(env.contains(&("LYNX_TOKEN".as_ref(), Some("tok".as_ref()))));
 
         let open = Settings { password: String::new(), ..s }.command(Path::new("x"));
         assert!(open.get_envs().any(|e| e == ("LYNX_PASSWORD".as_ref(), None)));
@@ -990,12 +1172,12 @@ mod tests {
 
     #[test]
     fn invite_link_opens_the_room_and_hides_the_passcode() {
-        let s = Settings { room: " gta6 ".into(), password: "pw".into(), ..Default::default() };
-        assert_eq!(s.link().as_deref(), Some("https://lynx.francescocogliandro.com/?room=gta6"));
+        let s = Settings { room: " gta6 ".into(), password: "pw".into(), server: " https://my.host:4433/ ".into(), ..ready() };
+        assert_eq!(s.link().as_deref(), Some("https://my.host:4433/?room=gta6"), "the relay serves the page");
+        let s = Settings { page: "https://my.host/".into(), ..s };
+        assert_eq!(s.link().as_deref(), Some("https://my.host/?room=gta6"), "or another address does");
         assert_eq!(Settings::default().link(), None, "no room, no link");
-        let line = ["x".to_string(), "--room=r".into(), "--token=t".into()];
-        let server = crate::win::Args::try_parse_from(line).unwrap().server;
-        assert!(server.starts_with(VIEWER), "viewer page and relay must be the same host");
+        assert_eq!(Settings { room: "r".into(), ..Default::default() }.link(), None, "no server, no link");
     }
 
     #[test]
@@ -1004,6 +1186,36 @@ mod tests {
         assert_eq!(url_encode("AZ-az_09.~"), "AZ-az_09.~");
         assert_eq!(clock(Duration::from_secs(125)), "02:05");
         assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
+    }
+
+    #[test]
+    fn server_and_token_must_be_given() {
+        assert_eq!(ready().problem(), None);
+        assert!(Settings { server: String::new(), ..ready() }.problem().is_some());
+        assert!(Settings { token: " ".into(), ..ready() }.problem().is_some());
+        assert!(Settings { token: "a&b".into(), ..ready() }.problem().is_some());
+        for bad in ["my.host", "http://my.host", "https://", "https://a@b", "https://a/b", "https://a?x"] {
+            let s = Settings { server: bad.into(), ..ready() };
+            assert!(s.problem().is_some() && s.link().is_none(), "{bad}");
+            assert!(Settings { page: bad.into(), ..ready() }.problem().is_some(), "{bad}");
+        }
+        let c = Settings { token: " abc ".into(), ..ready() }.command(Path::new("x"));
+        assert!(c.get_args().all(|a| !a.to_str().unwrap().contains("abc")), "secret on command line");
+        assert!(c.get_envs().any(|e| e == ("LYNX_TOKEN".as_ref(), Some("abc".as_ref()))));
+    }
+
+    #[test]
+    fn exported_file_comes_back_but_does_not_choose_ffmpeg() {
+        let path = std::env::temp_dir().join(format!("lynx-test-{}.config", std::process::id()));
+        let s = Settings { room: "r".into(), token: "t".into(), fps: 30, ffmpeg: "evil.exe".into(), ..Default::default() };
+        write(&s, &path).unwrap();
+        write(&s, &path).unwrap(); // overwriting works too
+        let back = imported(&std::fs::read(&path).unwrap(), "ffmpeg").unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!((back.room.as_str(), back.token.as_str(), back.fps, back.ffmpeg.as_str()), ("r", "t", 30, "ffmpeg"));
+        for bad in ["", "{}", "[1]", r#"{"name":"x"}"#, r#"{"room":1}"#] {
+            assert!(imported(bad.as_bytes(), "ffmpeg").is_err(), "{bad}");
+        }
     }
 
     #[test]

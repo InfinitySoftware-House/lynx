@@ -399,24 +399,17 @@ mod win {
     };
     use wtransport::{ClientConfig, Connection, Endpoint, VarInt, quinn, tls::Sha256Digest};
 
-    /// Same token for every streamer built from this folder (from lynx.env), empty otherwise.
-    // shortcut: anyone holding the exe can extract it; per-user tokens on the relay if that matters.
-    pub(crate) const TOKEN: &str = match option_env!("LYNX_BUILD_TOKEN") {
-        Some(t) => t,
-        None => "",
-    };
-
     #[derive(Parser)]
     #[command(about = "Lynx streamer: share your screen into a Lynx room. Without arguments: settings window")]
     pub(crate) struct Args {
-        /// Relay URL. Fixed for users; the hidden flag is only for testing against a local relay.
-        // The port is required: video goes over UDP straight to the relay, nginx on 443 only serves the page.
-        #[arg(long, hide = true, default_value = "https://lynx.francescocogliandro.com:4433")]
+        /// Relay URL, e.g. https://stream.example.com:4433.
+        // The port is the relay's: video goes over UDP straight to it, not through a web proxy.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         pub(crate) server: String,
         #[arg(long)]
         room: String,
-        /// Publish token. Built into the exe by package.ps1; without that it is required.
-        #[arg(long, env = "LYNX_TOKEN", hide = true, default_value = TOKEN, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        /// Publish token, the same the relay was started with.
+        #[arg(long, env = "LYNX_TOKEN", hide_env_values = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         token: String,
         /// Pin the relay's self-signed certificate (printed by lynx-server).
         #[arg(long)]
@@ -552,10 +545,10 @@ mod win {
     #[test]
     fn encoder_gets_rates_scaled_for_the_capture_rate() {
         let args = |extra: &str| {
-            let line = format!("lynx-stream --room r --token t --preset p7 {extra}");
+            let line = format!("lynx-stream --room r --token t --server https://h --preset p7 {extra}");
             encoder_args(&Args::try_parse_from(line.split_whitespace()).unwrap(), 12_000, OVERSAMPLE).join(" ")
         };
-        let plain = Args::try_parse_from(["x", "--room=r", "--token=t"]).unwrap();
+        let plain = Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h"]).unwrap();
         assert!(encoder_args(&plain, 12_000, 1).join(" ").contains("-b:v 10000k"), "a device: no scaling");
         let nv = args("");
         assert!(nv.contains("-b:v 40000k -maxrate 40000k -bufsize 2400k"), "{nv}");
@@ -563,7 +556,7 @@ mod win {
         assert!(args("--codec h264").contains("-cq 21"));
         let amf = args("--encoder amf");
         assert!(amf.contains("-b:v 48000k -maxrate 48000k -bufsize 2400k") && amf.contains("-rc cbr"), "{amf}");
-        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--max-kbps=90000"]).is_err());
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--max-kbps=90000"]).is_err());
     }
 
     struct Layer {
@@ -991,7 +984,7 @@ mod win {
     #[tokio::test]
     #[ignore]
     async fn one_input_feeds_every_layer_through_pipes() {
-        let a = Args::try_parse_from(["x", "--room=r", "--token=t", "--preset=p5"]).unwrap();
+        let a = Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--preset=p5"]).unwrap();
         let layers = plan_layers(&a.layers, 1280, 720, "av1").unwrap();
         assert!(layers.len() > 1);
         let input = ["-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=3"].map(String::from).to_vec();
@@ -1018,10 +1011,10 @@ mod win {
         let layers = [Layer { width: 640, height: 360, kbps: 1 }, Layer { width: 320, height: 180, kbps: 1 }];
         let g = device_graph(&layers, true);
         assert!(g.contains("split=3[s0][s1][s2]") && g.contains(";[s2]fps=30,scale=960:540:") && g.ends_with("[preview]"), "{g}");
-        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--preview"]).is_err(), "devices only");
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--preview"]).is_err(), "devices only");
         let g = device_graph(&layers, false);
         assert!(g.contains("split=2[s0][s1]") && g.ends_with("[s1]scale=320:180:flags=bicubic:out_range=tv,format=yuv420p[v1]"), "{g}");
-        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--video-device=a", "--monitor=0"]).is_err());
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--video-device=a", "--monitor=0"]).is_err());
     }
 
     /// What ffmpeg captures.
@@ -1055,7 +1048,7 @@ mod win {
         // 480 px high from a 200x900 window would be 106 px wide: too small to encode.
         let narrow = plan_layers("source,720:4000,480:1500", 200, 900, "av1").unwrap();
         assert_eq!(narrow.iter().map(|l| (l.width, l.height)).collect::<Vec<_>>(), [(200, 900), (160, 720)]);
-        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--window=a", "--monitor=1"]).is_err());
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--window=a", "--monitor=1"]).is_err());
     }
 
     fn plan_layers(spec: &str, sw: u32, sh: u32, codec: &str) -> Result<Vec<Layer>> {
@@ -1325,7 +1318,7 @@ mod win {
         assert_eq!(find_audio(all.clone(), "speakers").unwrap().id, "a");
         assert!(find_audio(all.clone(), "usb").is_err(), "ambiguous");
         assert!(find_audio(all, "gone").is_err());
-        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--no-audio", "--audio-device=a"]).is_err());
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--no-audio", "--audio-device=a"]).is_err());
     }
 
     /// Plays `queue` on the default playback device until the returned stream is dropped.

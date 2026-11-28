@@ -77,8 +77,7 @@ Misurare prima di cambiare, soprattutto il buffer.
 
 - [ ] **G** Cifratura end-to-end con il passcode: il relay inoltra senza poter vedere il video
       (fattibilità da verificare).
-- [ ] **M** Chiavi separate e revocabili per ogni streamer. Oggi il token è dentro l'exe, che si
-      scarica pubblicamente: chiunque può estrarlo e trasmettere sul server.
+- [ ] **M** Chiavi separate e revocabili per ogni streamer. Oggi il token è uno solo per tutti.
 - [ ] **P** Passcode salvato cifrato (DPAPI) invece che in chiaro in `streamer.json`. (streamer)
 - [ ] **P** Limite ai tentativi di passcode per indirizzo, così chi prova a indovinare non
       rallenta gli spettatori veri. (relay)
@@ -86,7 +85,7 @@ Misurare prima di cambiare, soprattutto il buffer.
 ## Progetto per altri
 
 - [ ] **M** Server installabile con un comando, certificato automatico.
-- [ ] **M** Indirizzo del server scelto nello streamer (ora è fisso nel codice).
+- [x] **M** Indirizzo del server scelto nello streamer. (streamer)
 - [ ] **P** Licenza, e rispetto della GPLv3 di ffmpeg incluso nell'exe.
 - [ ] **P** README in inglese.
 - [ ] **M** Prima di rendere pubblico il repo: togliere indirizzi e dominio del server, anche

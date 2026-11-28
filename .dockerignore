@@ -2,3 +2,4 @@ target
 vendor
 dist
 lynx.env
+*.config

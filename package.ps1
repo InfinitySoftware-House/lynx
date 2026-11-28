@@ -26,20 +26,7 @@ if (-not (Test-Path $packed) -or -not (Test-Path "$packed.from") -or (Get-Conten
     Set-Content "$packed.from" $stamp
 }
 
-# One token for the server and every streamer. Created once: keep lynx.env, it is secret.
-if (-not (Test-Path lynx.env)) {
-    $bytes = New-Object byte[] 24
-    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    $hex = -join ($bytes | ForEach-Object { $_.ToString('x2') })
-    [IO.File]::WriteAllText("$PSScriptRoot\lynx.env", "LYNX_TOKEN=$hex`n")
-    Write-Host "new token in lynx.env: the server must use it too"
-}
-$token = @(Get-Content lynx.env) -match '^LYNX_TOKEN=[0-9A-Za-z_-]+$' -replace '^LYNX_TOKEN=', ''
-if (@($token).Count -ne 1) { throw "lynx.env must contain one line LYNX_TOKEN=<letters and digits>" }
-
-$env:LYNX_BUILD_TOKEN = $token
-try { cargo build --profile dist --bin lynx-stream --features bundle-ffmpeg }
-finally { $env:LYNX_BUILD_TOKEN = $null }
+cargo build --profile dist --bin lynx-stream --features bundle-ffmpeg
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item target\dist\lynx-stream.exe dist\lynx-stream.exe -Force
 Write-Host "ready: $PSScriptRoot\dist\lynx-stream.exe"
