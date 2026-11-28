@@ -1,0 +1,844 @@
+//! Settings window, shown when lynx-stream is started without arguments. "Avvia" runs
+//! this same exe with the chosen options as a child process and shows its log.
+
+use std::{
+    collections::VecDeque,
+    io::{BufRead, BufReader, Read},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, anyhow};
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke, TextStyle, vec2};
+use serde::{Deserialize, Serialize};
+use windows_sys::Win32::System::{Console::FreeConsole, Threading::CREATE_NO_WINDOW};
+
+use crate::win::AudioDevice;
+
+const MAX_MBPS: u32 = 80;
+const MAX_BUFFER_MS: u32 = 1000;
+
+// Same palette as the viewer page.
+const BG: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0e);
+const SURFACE: Color32 = Color32::from_rgb(0x17, 0x17, 0x1a);
+const FIELD: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x23);
+const LINE: Color32 = Color32::from_rgb(0x27, 0x27, 0x2c);
+const HOVER: Color32 = Color32::from_rgb(0x33, 0x33, 0x3a);
+const TEXT: Color32 = Color32::from_rgb(0xed, 0xed, 0xef);
+const DIM: Color32 = Color32::from_rgb(0x90, 0x90, 0x99);
+const ERROR: Color32 = Color32::from_rgb(0xff, 0x8f, 0x85);
+const LIVE: Color32 = Color32::from_rgb(0x5e, 0xd3, 0x8c);
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    room: String,
+    password: String,
+    listed: bool,
+    monitor: usize,
+    /// Share one window instead of a screen.
+    share_window: bool,
+    window_title: String,
+    /// Handle of the chosen window, 0 = none. Handles change between runs, so only the title is saved.
+    #[serde(skip)]
+    hwnd: u64,
+    /// Share a video device (webcam, capture card) instead of a screen or window.
+    share_device: bool,
+    /// Chosen video device id, empty = none. The name is for display.
+    video_device: String,
+    video_name: String,
+    audio: bool,
+    /// Chosen audio device id, empty = the default playback device. The name is for display.
+    audio_device: String,
+    audio_name: String,
+    /// With a video device: play its audio input on this PC while streaming.
+    hear: bool,
+    fps: u32,
+    layers: String,
+    /// Highest bitrate of the full-resolution layer; 0 = chosen from the resolution.
+    max_mbps: u32,
+    /// Anti-stutter delay added by the viewers; 0 = off.
+    buffer_ms: u32,
+    codec: String,
+    encoder: String,
+    preset: String,
+    gop_sec: u32,
+    audio_kbps: u32,
+    ffmpeg: String,
+}
+
+/// Same defaults as the command line.
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            room: String::new(),
+            password: String::new(),
+            listed: false,
+            monitor: 0,
+            share_window: false,
+            window_title: String::new(),
+            hwnd: 0,
+            share_device: false,
+            video_device: String::new(),
+            video_name: String::new(),
+            audio: true,
+            audio_device: String::new(),
+            audio_name: String::new(),
+            hear: true,
+            fps: 60,
+            layers: "source,1080:10000,720:4000,480:1500".into(),
+            max_mbps: 0,
+            buffer_ms: 150,
+            codec: "av1".into(),
+            encoder: "nvenc".into(),
+            preset: "auto".into(),
+            gop_sec: 2,
+            audio_kbps: 128,
+            ffmpeg: "ffmpeg".into(),
+        }
+    }
+}
+
+impl Settings {
+    /// What still prevents starting, if anything.
+    fn problem(&self) -> Option<&'static str> {
+        let room = self.room.trim();
+        if !(1..=64).contains(&room.len())
+            || !room.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            Some("Stanza: da 1 a 64 caratteri tra lettere, numeri, - e _.")
+        } else if self.share_device && self.video_device.is_empty() {
+            Some("Scegli il dispositivo video.")
+        } else if self.share_window && !self.share_device && self.hwnd == 0 {
+            Some("Scegli la finestra da condividere.")
+        } else {
+            None
+        }
+    }
+
+    /// The streamer command. The passcode goes in the environment, not in the visible command
+    /// line; the token is the built-in one, whatever this PC has in LYNX_TOKEN.
+    fn command(&self, exe: &Path) -> Command {
+        let mut c = Command::new(exe);
+        c.args([
+            format!("--room={}", self.room.trim()),
+            if self.share_device {
+                format!("--video-device={}", self.video_device)
+            } else if self.share_window {
+                format!("--hwnd={}", self.hwnd)
+            } else {
+                format!("--monitor={}", self.monitor)
+            },
+            format!("--fps={}", self.fps),
+            format!("--layers={}", self.layers.trim()),
+            format!("--codec={}", self.codec),
+            format!("--encoder={}", self.encoder),
+            format!("--preset={}", self.preset),
+            format!("--gop-sec={}", self.gop_sec),
+            format!("--buffer-ms={}", self.buffer_ms.min(MAX_BUFFER_MS)),
+            format!("--audio-kbps={}", self.audio_kbps),
+            format!("--ffmpeg={}", self.ffmpeg.trim()),
+            "--stop-on-stdin-close".into(),
+        ]);
+        if self.max_mbps > 0 {
+            c.arg(format!("--max-kbps={}", self.max_mbps.min(MAX_MBPS) * 1000));
+        }
+        if self.listed {
+            c.arg("--listed");
+        }
+        if !self.audio {
+            c.arg("--no-audio");
+        } else if !self.audio_device.is_empty() {
+            c.arg(format!("--audio-device={}", self.audio_device));
+        }
+        if self.share_device {
+            c.arg("--preview");
+            if self.audio && self.hear {
+                c.arg("--hear");
+            }
+        }
+        c.env_remove("LYNX_TOKEN").env_remove("LYNX_PASSWORD");
+        if !self.password.is_empty() {
+            c.env("LYNX_PASSWORD", &self.password);
+        }
+        c
+    }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Lynx").join("streamer.json"))
+}
+
+// shortcut: the passcode is saved in clear text in the user's profile; use DPAPI if the PC
+// is shared with people who must not see it.
+fn save(s: &Settings) -> Result<()> {
+    let path = settings_path().context("APPDATA non impostata")?;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    // Write aside then rename, so a crash never leaves a half-written file.
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
+}
+
+type Log = Arc<Mutex<VecDeque<String>>>;
+
+/// Newest preview picture not yet shown.
+type Frame = Arc<Mutex<Option<egui::ColorImage>>>;
+
+/// Reads the streamer's raw preview until it stops. Always draining: a full pipe would stall ffmpeg.
+fn read_preview(mut out: impl Read, frame: &Frame, ctx: &egui::Context) {
+    let (w, h) = crate::win::PREVIEW;
+    let mut buf = vec![0; w * h * 4];
+    while out.read_exact(&mut buf).is_ok() {
+        *frame.lock().unwrap() = Some(egui::ColorImage::from_rgba_premultiplied([w, h], &buf));
+        ctx.request_repaint();
+    }
+}
+
+fn push(log: &Log, line: String) {
+    let mut l = log.lock().unwrap();
+    if l.len() >= 500 {
+        l.pop_front();
+    }
+    l.push_back(line);
+}
+
+/// Whether the streamer's latest news about the server is that it is connected.
+fn connected<'a>(log: impl DoubleEndedIterator<Item = &'a String>) -> bool {
+    log.rev()
+        .find_map(|l| {
+            if l.starts_with("connected, room") {
+                Some(true)
+            } else {
+                (l.starts_with("connect failed") || l.ends_with("; reconnecting")).then_some(false)
+            }
+        })
+        .unwrap_or(false)
+}
+
+struct App {
+    s: Settings,
+    screens: Vec<String>,
+    /// Refreshed each time the audio menu is opened.
+    devices: Vec<AudioDevice>,
+    videos: Videos,
+    child: Option<Child>,
+    log: Log,
+    frame: Frame,
+    preview: Option<egui::TextureHandle>,
+    show_log: bool,
+}
+
+impl App {
+    fn start(&mut self, ctx: &egui::Context) -> Result<()> {
+        if let Err(e) = save(&self.s) {
+            push(&self.log, format!("impostazioni non salvate: {e:#}"));
+        }
+        let mut child = self
+            .s
+            .command(&std::env::current_exe()?)
+            .stdin(Stdio::piped()) // closing it is the stop signal, also if this window dies
+            .stdout(if self.s.share_device { Stdio::piped() } else { Stdio::null() })
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .context("avvio dello streamer")?;
+        self.frame = Frame::default();
+        if let Some(out) = child.stdout.take() {
+            let (frame, ctx) = (self.frame.clone(), ctx.clone());
+            std::thread::spawn(move || read_preview(out, &frame, &ctx));
+        }
+        let err = child.stderr.take().unwrap();
+        let (log, ctx) = (self.log.clone(), ctx.clone());
+        log.lock().unwrap().clear();
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).split(b'\n') {
+                let Ok(line) = line else { break };
+                push(&log, String::from_utf8_lossy(&line).trim_end().to_string());
+                ctx.request_repaint();
+            }
+        });
+        self.child = Some(child);
+        Ok(())
+    }
+
+    fn form(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.s;
+        let devices = &mut self.devices;
+        let videos = &self.videos;
+        let screens = &self.screens;
+        card(ui, "Stanza", |ui| {
+            text(ui, "Nome", &mut s.room, "es. gta6", false);
+            text(ui, "Passcode per chi guarda", &mut s.password, "vuoto = stanza aperta", true);
+            ui.checkbox(&mut s.listed, "Mostra la stanza nella pagina del server");
+        });
+        card(ui, "Sorgente video", |ui| {
+            let mut kind = if s.share_device { 2 } else { u8::from(s.share_window) };
+            segmented(ui, &mut kind, ["Schermo", "Finestra", "Dispositivo"]);
+            (s.share_window, s.share_device) = (kind == 1, kind == 2);
+            if s.share_device {
+                video_picker(ui, s, videos);
+            } else if s.share_window {
+                window_picker(ui, s);
+            } else {
+                let label = caption(ui, "Schermo");
+                s.monitor = if s.monitor < screens.len() { s.monitor } else { 0 };
+                egui::ComboBox::from_id_salt("screen")
+                    .selected_text(screens.get(s.monitor).map_or("nessuno", String::as_str))
+                    .width(ui.available_width())
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for (i, name) in screens.iter().enumerate() {
+                            ui.selectable_value(&mut s.monitor, i, name);
+                        }
+                    })
+                    .response
+                    .labelled_by(label);
+            }
+        });
+        card(ui, "Audio", |ui| {
+            ui.checkbox(&mut s.audio, "Trasmetti l'audio");
+            if s.audio {
+                audio_picker(ui, s, devices);
+            }
+            if s.audio && s.share_device {
+                ui.checkbox(&mut s.hear, "Ascolta l'ingresso su questo PC");
+                if s.hear && !devices.iter().any(|d| d.input && d.id == s.audio_device) {
+                    hint(ui, "Per sentire il gioco scegli come sorgente l'ingresso della scheda.");
+                }
+            }
+        });
+        card(ui, "Qualità", |ui| {
+            let label = caption(ui, "Bitrate massimo");
+            let auto_or_mbps = |v: f64, _| if v < 0.5 { "auto".to_string() } else { format!("{v:.0} Mbps") };
+            ui.spacing_mut().slider_width = ui.available_width() - 90.0;
+            ui.add(egui::Slider::new(&mut s.max_mbps, 0..=MAX_MBPS).custom_formatter(auto_or_mbps))
+                .on_hover_text("Più alto = immagine più nitida, ma serve più upload (questo valore + circa 6 Mbps).")
+                .labelled_by(label);
+            let label = caption(ui, "Buffer anti-scatti");
+            let off_or_ms = |v: f64, _| if v < 0.5 { "spento".to_string() } else { format!("{v:.0} ms") };
+            ui.add(egui::Slider::new(&mut s.buffer_ms, 0..=MAX_BUFFER_MS).step_by(50.0).custom_formatter(off_or_ms))
+                .on_hover_text("Più alto = video più fluido, ma chi guarda lo vede più in ritardo. Spento = minimo ritardo.")
+                .labelled_by(label);
+        });
+        egui::CollapsingHeader::new(RichText::new("Impostazioni avanzate").color(DIM)).id_salt("advanced").show(ui, |ui| {
+            card(ui, "", |ui| {
+                egui::Grid::new("numbers").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                    number(ui, "FPS", &mut s.fps, 1..=240);
+                    choice(ui, "Codec", &mut s.codec, &["av1", "h264"]);
+                    choice(ui, "Encoder", &mut s.encoder, &["nvenc", "amf"]);
+                    choice(ui, "Preset NVENC", &mut s.preset, &["auto", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
+                    number(ui, "Keyframe ogni (s)", &mut s.gop_sec, 1..=10);
+                    number(ui, "Audio kbps", &mut s.audio_kbps, 16..=510);
+                });
+                text(ui, "Layer (kbps)", &mut s.layers, "source,1080:10000", false);
+                let ffmpeg = if cfg!(feature = "bundle-ffmpeg") { "ffmpeg (incluso)" } else { "ffmpeg" };
+                text(ui, ffmpeg, &mut s.ffmpeg, "ffmpeg", false);
+            });
+        });
+    }
+
+    /// What replaces the form while streaming.
+    fn live(&mut self, ui: &mut egui::Ui) {
+        if let Some(t) = &self.preview {
+            let (w, h) = crate::win::PREVIEW;
+            let width = ui.available_width();
+            let size = vec2(width, width * h as f32 / w as f32);
+            ui.add(egui::Image::new((t.id(), size)).corner_radius(12));
+            ui.add_space(8.0);
+        } else if self.s.share_device {
+            hint(ui, "In attesa dell'immagine dal dispositivo…");
+        }
+        card(ui, "Stanza", |ui| {
+            ui.label(RichText::new(self.s.room.trim()).font(semibold(18.0)));
+            let access = if self.s.password.is_empty() { "Stanza aperta" } else { "Protetta da passcode" };
+            let source = if self.s.share_device {
+                self.s.video_name.as_str()
+            } else if self.s.share_window {
+                self.s.window_title.as_str()
+            } else {
+                self.screens.get(self.s.monitor).map_or("Schermo", String::as_str)
+            };
+            hint(ui, &format!("{access} · {source}"));
+        });
+    }
+
+    /// Start or stop, what prevents starting, and the streamer's messages.
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        let size = vec2(ui.available_width(), 42.0);
+        if let Some(c) = &mut self.child {
+            let stop = egui::Button::new(RichText::new("Ferma").font(semibold(15.0)).color(ERROR));
+            if ui.add_sized(size, stop.corner_radius(10)).clicked() {
+                drop(c.stdin.take());
+            }
+        } else {
+            let problem = if crate::win::TOKEN.is_empty() {
+                Some("Exe compilato senza token: ricrealo con package.ps1.")
+            } else {
+                self.s.problem()
+            };
+            if let Some(p) = problem {
+                hint(ui, p);
+            }
+            let start = egui::Button::new(RichText::new("Avvia").font(semibold(15.0)).color(BG)).fill(TEXT);
+            let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(10)));
+            if enabled.inner.clicked()
+                && let Err(e) = self.start(ui.ctx())
+            {
+                push(&self.log, format!("{e:#}"));
+                self.show_log = true;
+            }
+        }
+        let log = self.log.lock().unwrap();
+        let Some(last) = log.back() else { return };
+        let toggle = if self.show_log { "Nascondi messaggi" } else { "Mostra messaggi" };
+        if ui.add(egui::Button::new(RichText::new(toggle).small().color(DIM)).frame(false)).clicked() {
+            self.show_log = !self.show_log;
+        }
+        if self.show_log {
+            egui::Frame::new().fill(SURFACE).corner_radius(10).inner_margin(10).show(ui, |ui| {
+                let scroll = egui::ScrollArea::vertical().max_height(160.0).auto_shrink([false, true]);
+                scroll.stick_to_bottom(true).show(ui, |ui| {
+                    for line in log.iter() {
+                        ui.label(RichText::new(line).monospace().color(DIM));
+                    }
+                });
+            });
+        } else {
+            ui.add(egui::Label::new(RichText::new(last).small().color(DIM)).truncate());
+        }
+    }
+}
+
+fn window_picker(ui: &mut egui::Ui, s: &mut Settings) {
+    let label = caption(ui, "Finestra");
+    let chosen = if s.hwnd == 0 { "scegli…".to_string() } else { s.window_title.clone() };
+    egui::ComboBox::from_id_salt("window")
+        .selected_text(chosen)
+        .width(ui.available_width())
+        .truncate()
+        .show_ui(ui, |ui| {
+            // Listed while the menu is open, so windows opened after Lynx show up too.
+            for w in crate::win::windows() {
+                if ui.selectable_label(s.hwnd == w.handle, &w.title).clicked() {
+                    s.hwnd = w.handle;
+                    s.window_title = w.title;
+                }
+            }
+        })
+        .response
+        .on_hover_text("Le finestre ridotte a icona non compaiono. Se la riduci durante lo stream, l'immagine si ferma.")
+        .labelled_by(label);
+}
+
+/// Video devices, searched in the background because it means running ffmpeg.
+#[derive(Clone, Default)]
+struct Videos(Arc<Mutex<VideoList>>);
+
+#[derive(Default)]
+struct VideoList {
+    searching: bool,
+    /// (id, name); `None` until the first search ends.
+    found: Option<Result<Vec<(String, String)>, String>>,
+}
+
+impl Videos {
+    fn search(&self, ffmpeg: &str, ctx: &egui::Context) {
+        if std::mem::replace(&mut self.0.lock().unwrap().searching, true) {
+            return;
+        }
+        let (list, ffmpeg, ctx) = (self.0.clone(), ffmpeg.to_string(), ctx.clone());
+        std::thread::spawn(move || {
+            let found = crate::win::video_devices(&ffmpeg).map_err(|e| format!("{e:#}"));
+            *list.lock().unwrap() = VideoList { searching: false, found: Some(found) };
+            ctx.request_repaint();
+        });
+    }
+}
+
+fn video_picker(ui: &mut egui::Ui, s: &mut Settings, videos: &Videos) {
+    let label = caption(ui, "Dispositivo");
+    let chosen = if s.video_device.is_empty() { "scegli…".to_string() } else { s.video_name.clone() };
+    let menu = egui::ComboBox::from_id_salt("video")
+        .selected_text(chosen)
+        .width(ui.available_width())
+        .truncate()
+        .show_ui(ui, |ui| match &videos.0.lock().unwrap().found {
+            None => {
+                ui.label("ricerca in corso…");
+            }
+            Some(Err(e)) => {
+                ui.label(e);
+            }
+            Some(Ok(found)) if found.is_empty() => {
+                ui.label("nessun dispositivo video");
+            }
+            Some(Ok(found)) => {
+                for (id, name) in found {
+                    if ui.selectable_label(&s.video_device == id, name).clicked() {
+                        s.video_device.clone_from(id);
+                        s.video_name.clone_from(name);
+                    }
+                }
+            }
+        })
+        .response
+        .on_hover_text("Webcam, scheda di acquisizione o videocamera virtuale. Per il suo audio scegli la sorgente audio.")
+        .labelled_by(label);
+    // After the menu, which holds the list's lock while it draws.
+    if menu.clicked() {
+        videos.search(&s.ffmpeg, ui.ctx());
+    }
+}
+
+fn audio_picker(ui: &mut egui::Ui, s: &mut Settings, devices: &mut Vec<AudioDevice>) {
+    const DEFAULT: &str = "Predefinita di Windows (quello che senti)";
+    let label = |d: &AudioDevice| format!("{} · {}", if d.input { "Ingresso" } else { "Uscita" }, d.name);
+    let chosen = if s.audio_device.is_empty() {
+        DEFAULT.to_string()
+    } else {
+        devices.iter().find(|d| d.id == s.audio_device).map_or_else(|| format!("{} (non collegata)", s.audio_name), label)
+    };
+    let id = caption(ui, "Sorgente");
+    let menu = egui::ComboBox::from_id_salt("audio")
+        .selected_text(chosen)
+        .width(ui.available_width())
+        .truncate()
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(s.audio_device.is_empty(), DEFAULT).clicked() {
+                s.audio_device.clear();
+                s.audio_name.clear();
+            }
+            for d in devices.iter() {
+                if ui.selectable_label(s.audio_device == d.id, label(d)).clicked() {
+                    s.audio_device.clone_from(&d.id);
+                    s.audio_name.clone_from(&d.name);
+                }
+            }
+        })
+        .response
+        .on_hover_text("Uscita: tutto ciò che si sente da quel dispositivo. Ingresso: microfono o linea.")
+        .labelled_by(id);
+    if menu.clicked() {
+        *devices = crate::win::audio_devices();
+    }
+}
+
+/// A titled block of related settings.
+fn card(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
+    if !title.is_empty() {
+        ui.label(RichText::new(title).font(semibold(13.0)).color(DIM));
+    }
+    let frame = egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1.0, LINE)).corner_radius(12).inner_margin(14);
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        content(ui);
+    });
+    ui.add_space(8.0);
+}
+
+/// Small label above a field; returns its id for accessibility.
+fn caption(ui: &mut egui::Ui, label: &str) -> egui::Id {
+    ui.label(RichText::new(label).small().color(DIM)).id
+}
+
+fn hint(ui: &mut egui::Ui, what: &str) {
+    ui.label(RichText::new(what).small().color(DIM));
+}
+
+/// One choice out of three, side by side.
+fn segmented(ui: &mut egui::Ui, value: &mut u8, names: [&str; 3]) {
+    egui::Frame::new().fill(FIELD).corner_radius(10).inner_margin(3).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let width = (ui.available_width() - 6.0) / 3.0;
+        ui.horizontal(|ui| {
+            for (i, name) in (0u8..).zip(names) {
+                let button = egui::Button::selectable(*value == i, name).corner_radius(8);
+                if ui.add_sized([width, 30.0], button).clicked() {
+                    *value = i;
+                }
+            }
+        });
+    });
+}
+
+fn text(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, secret: bool) {
+    let label = caption(ui, label);
+    let field = egui::TextEdit::singleline(value).hint_text(hint).password(secret);
+    ui.add(field.margin(Margin::symmetric(12, 8)).desired_width(f32::INFINITY)).labelled_by(label);
+}
+
+fn number(ui: &mut egui::Ui, label: &str, value: &mut u32, range: std::ops::RangeInclusive<u32>) {
+    let label = ui.label(label).id;
+    ui.add(egui::DragValue::new(value).range(range)).labelled_by(label);
+    ui.end_row();
+}
+
+fn choice(ui: &mut egui::Ui, label: &str, value: &mut String, options: &[&str]) {
+    let id = ui.label(label).id;
+    egui::ComboBox::from_id_salt(label)
+        .selected_text(value.as_str())
+        .show_ui(ui, |ui| {
+            for o in options {
+                ui.selectable_value(value, o.to_string(), *o);
+            }
+        })
+        .response
+        .labelled_by(id);
+    ui.end_row();
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        if let Some(c) = &mut self.child {
+            if let Ok(Some(status)) = c.try_wait() {
+                push(&self.log, format!("streamer fermato ({status})"));
+                self.show_log |= !status.success(); // a failure explains itself there
+                self.child = None;
+                self.preview = None;
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(500));
+            }
+        }
+        let new = self.frame.lock().unwrap().take();
+        if let (true, Some(image)) = (self.child.is_some(), new) {
+            match &mut self.preview {
+                Some(t) => t.set(image, egui::TextureOptions::LINEAR),
+                None => self.preview = Some(ui.ctx().load_texture("preview", image, egui::TextureOptions::LINEAR)),
+            }
+        }
+        let bar = |top, bottom| egui::Frame::new().fill(BG).inner_margin(Margin { left: 20, right: 20, top, bottom });
+        egui::Panel::top("header").frame(bar(16, 8)).show_separator_line(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Lynx").font(semibold(24.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (color, state) = match &self.child {
+                        None => (DIM, "Non in onda"),
+                        Some(_) if connected(self.log.lock().unwrap().iter()) => (LIVE, "In diretta"),
+                        Some(_) => (TEXT, "Connessione…"),
+                    };
+                    ui.label(RichText::new(state).color(color));
+                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, color);
+                });
+            });
+        });
+        egui::Panel::bottom("footer").frame(bar(12, 14)).resizable(false).show(ui, |ui| self.footer(ui));
+        let body = egui::Frame::new().fill(BG).inner_margin(Margin { left: 20, right: 12, top: 4, bottom: 0 });
+        egui::CentralPanel::default().frame(body).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                // Room for the scroll bar, so it never covers the cards.
+                ui.set_max_width(ui.available_width() - 8.0);
+                if self.child.is_some() {
+                    self.live(ui);
+                } else {
+                    self.form(ui);
+                }
+            });
+        });
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = save(&self.s);
+    }
+}
+
+fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+/// Dark theme matching the viewer page, with the Windows interface font.
+fn style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    fonts.families.insert(FontFamily::Name("semibold".into()), fallback);
+    for (file, family) in [("segoeui.ttf", FontFamily::Proportional), ("seguisb.ttf", FontFamily::Name("semibold".into()))] {
+        // Missing font: the built-in one stays.
+        if let Ok(bytes) = std::fs::read(dir.join(file)) {
+            fonts.font_data.insert(file.into(), Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.families.entry(family).or_default().insert(0, file.into());
+        }
+    }
+    ctx.set_fonts(fonts);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|s| {
+        for (style, size) in [(TextStyle::Body, 14.0), (TextStyle::Button, 14.0), (TextStyle::Small, 12.0)] {
+            s.text_styles.insert(style, FontId::proportional(size));
+        }
+        s.text_styles.insert(TextStyle::Monospace, FontId::monospace(11.5));
+        s.spacing.item_spacing = vec2(8.0, 8.0);
+        s.spacing.button_padding = vec2(12.0, 7.0);
+        s.spacing.interact_size.y = 34.0;
+        s.spacing.icon_width = 18.0;
+        s.spacing.icon_width_inner = 10.0;
+        s.spacing.combo_height = 300.0;
+        let v = &mut s.visuals;
+        v.panel_fill = BG;
+        v.window_fill = SURFACE;
+        v.window_stroke = Stroke::new(1.0, LINE);
+        v.menu_corner_radius = CornerRadius::same(10);
+        v.extreme_bg_color = FIELD;
+        v.weak_text_color = Some(DIM);
+        v.selection.bg_fill = Color32::from_rgb(0x5c, 0x5c, 0x68);
+        v.selection.stroke = Stroke::new(1.0, TEXT);
+        v.slider_trailing_fill = true;
+        v.indent_has_left_vline = false;
+        let w = &mut v.widgets;
+        for (state, fill, line) in [
+            (&mut w.noninteractive, SURFACE, LINE),
+            (&mut w.inactive, FIELD, HOVER),
+            (&mut w.hovered, HOVER, DIM),
+            (&mut w.active, HOVER, DIM),
+            (&mut w.open, FIELD, DIM),
+        ] {
+            state.bg_fill = fill;
+            state.weak_bg_fill = fill;
+            state.bg_stroke = Stroke::new(1.0, line);
+            state.fg_stroke.color = TEXT;
+            state.corner_radius = CornerRadius::same(8);
+            state.expansion = 0.0;
+        }
+        // Checkboxes and slider rails sit on cards: they need to stand out more than fields.
+        w.inactive.bg_fill = HOVER;
+    });
+}
+
+fn window() -> Result<()> {
+    let mut s: Settings = settings_path()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    // Preselect the window shared last time, if one with that title is open.
+    s.hwnd = crate::win::windows().into_iter().find(|w| w.title == s.window_title).map_or(0, |w| w.handle);
+    let screens = crate::win::monitors().iter().enumerate().map(|(i, m)| format!("[{i}] {m}")).collect();
+    let devices = crate::win::audio_devices();
+    let app = App {
+        s,
+        screens,
+        devices,
+        videos: Videos::default(),
+        child: None,
+        log: Log::default(),
+        frame: Frame::default(),
+        preview: None,
+        show_log: false,
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([480.0, 720.0]).with_min_inner_size([380.0, 460.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Lynx streamer",
+        options,
+        Box::new(|cc| {
+            style(&cc.egui_ctx);
+            // The window is up: drop the console that a double click opened.
+            // SAFETY: no arguments, nothing in this process writes to the console afterwards.
+            unsafe { FreeConsole() };
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| anyhow!("{e}"))
+}
+
+pub fn run() -> Result<()> {
+    let r = window();
+    if let Err(e) = &r {
+        // Keep a double-clicked console open long enough to read why.
+        eprintln!("finestra non disponibile: {e:#}\nPremi Invio per chiudere.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn window_settings_are_valid_command_line() {
+        let s = Settings {
+            room: "r_1".into(),
+            password: "pw".into(),
+            listed: true,
+            audio: false,
+            ..Default::default()
+        };
+        assert_eq!(s.problem(), None);
+        let c = s.command(Path::new("lynx-stream"));
+        let args: Vec<_> = c.get_args().map(|a| a.to_str().unwrap().to_string()).collect();
+        assert!(args.iter().all(|a| !a.contains("tok") && !a.contains("pw")), "secret on command line");
+        assert!(!args.iter().any(|a| a == "--preview" || a == "--hear"), "devices only");
+        let line = ["lynx-stream".to_string(), "--token=tok".into()].into_iter().chain(args);
+        let parsed = crate::win::Args::try_parse_from(line).unwrap();
+        assert_eq!(parsed.server, "https://lynx.francescocogliandro.com:4433");
+        assert_eq!(parsed.max_kbps, None, "auto sends no limit");
+        assert_eq!(parsed.buffer_ms, 150);
+        let off = Settings { room: "r".into(), buffer_ms: 0, ..Default::default() }.command(Path::new("x"));
+        assert!(off.get_args().any(|a| a == "--buffer-ms=0"));
+        let fast = Settings { room: "r".into(), max_mbps: 500, ..Default::default() }.command(Path::new("x"));
+        assert!(fast.get_args().any(|a| a == "--max-kbps=80000"));
+        let one = Settings { room: "r".into(), share_window: true, ..Default::default() };
+        assert!(one.problem().is_some(), "no window chosen yet");
+        let one = Settings { hwnd: 42, ..one };
+        assert_eq!(one.problem(), None);
+        let args = one.command(Path::new("x"));
+        let line = ["x".into(), "--token=tok".into()].into_iter().chain(args.get_args().map(|a| a.to_os_string()));
+        assert_eq!(crate::win::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap().hwnd, Some(42));
+        assert!(!args.get_args().any(|a| a.to_str().unwrap().starts_with("--monitor")));
+        let cam = Settings { room: "r".into(), share_device: true, ..Default::default() };
+        assert!(cam.problem().is_some(), "no device chosen yet");
+        let cam = Settings { video_device: "@device_a".into(), share_window: true, ..cam };
+        assert_eq!(cam.problem(), None);
+        let cmd = cam.command(Path::new("x"));
+        let line = ["x".into(), "--token=tok".into()].into_iter().chain(cmd.get_args().map(|a| a.to_os_string()));
+        let parsed = crate::win::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap();
+        assert_eq!((parsed.video_device.as_deref(), parsed.hwnd), (Some("@device_a"), None));
+        assert!(parsed.preview && parsed.hear);
+        let quiet = Settings { audio: false, video_device: "d".into(), share_device: true, ..Default::default() };
+        assert!(!quiet.command(Path::new("x")).get_args().any(|a| a == "--hear"), "conflicts with --no-audio");
+        let has = |c: &Command, p: &str| c.get_args().any(|a| a.to_str().unwrap().starts_with(p));
+        let mic = Settings { room: "r".into(), audio_device: "wasapi:{1}".into(), ..Default::default() };
+        let chosen = mic.command(Path::new("x"));
+        assert!(has(&chosen, "--audio-device=wasapi:{1}") && !has(&chosen, "--no-audio"));
+        let muted = Settings { audio: false, ..mic }.command(Path::new("x"));
+        assert!(has(&muted, "--no-audio") && !has(&muted, "--audio-device"), "the two flags conflict");
+        let env: Vec<_> = c.get_envs().collect();
+        assert!(env.contains(&("LYNX_PASSWORD".as_ref(), Some("pw".as_ref()))));
+        assert!(env.contains(&("LYNX_TOKEN".as_ref(), None)), "PC variable must not override the built-in token");
+
+        let open = Settings { password: String::new(), ..s }.command(Path::new("x"));
+        assert!(open.get_envs().any(|e| e == ("LYNX_PASSWORD".as_ref(), None)));
+    }
+
+    #[test]
+    fn status_follows_the_latest_connection_news() {
+        let on = |lines: &[&str]| connected(lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().iter());
+        assert!(!on(&[]) && !on(&["layer 1920x1080"]));
+        assert!(on(&["connected, room 'a' (open)", "audio capture error"]));
+        assert!(!on(&["connected, room 'a' (open)", "connection closed: x; reconnecting"]));
+        assert!(!on(&["connect failed: x; retrying in 2 s"]));
+        assert!(on(&["connect failed: x; retrying in 2 s", "connected, room 'a' (open)"]));
+    }
+
+    #[test]
+    fn incomplete_settings_cannot_start() {
+        assert!(Settings::default().problem().is_some());
+        let s = Settings { room: "no spaces".into(), ..Default::default() };
+        assert!(s.problem().is_some());
+    }
+
+    #[test]
+    fn old_settings_file_keeps_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"room":"a"}"#).unwrap();
+        assert!(s.room == "a" && s.audio && s.fps == 60);
+    }
+}

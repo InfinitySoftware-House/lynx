@@ -1,0 +1,1596 @@
+//! Lynx streamer (Windows): GPU desktop capture -> hardware encoder -> QUIC to the relay.
+//!
+//! Video path: `gfxcapture` (Windows Graphics Capture,
+//! frames stay on the GPU, lower simulcast layers scaled on the GPU) feeds the hardware
+//! encoder directly, one ffmpeg per layer, read from its stdout as IVF (AV1: zero-latency
+//! framing) or Annex B (H.264).
+//! Audio: WASAPI (cpal; loopback of a playback device, or a recording device) -> a second ffmpeg
+//! (Opus 10 ms) -> QUIC datagrams.
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("lynx-stream only runs on Windows (Windows Graphics Capture + WASAPI).");
+    std::process::exit(1);
+}
+
+#[cfg(windows)]
+fn main() -> anyhow::Result<()> {
+    // No arguments (double click): settings window.
+    if std::env::args_os().len() == 1 {
+        return gui::run();
+    }
+    win::main()
+}
+
+#[cfg(windows)]
+#[path = "../gui.rs"]
+mod gui;
+
+/// Answer to the screen prompt: empty = screen 0 (primary), else an index below `n`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_choice(input: &str, n: usize) -> Option<usize> {
+    let s = input.trim();
+    if s.is_empty() {
+        return (n > 0).then_some(0);
+    }
+    s.parse().ok().filter(|&i| i < n)
+}
+
+/// Window meant by `--window`: the one with exactly that title, else the only one containing it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find_title(titles: &[&str], query: &str) -> Option<usize> {
+    let q = query.to_lowercase();
+    let only = |hit: &dyn Fn(String) -> bool| {
+        let mut hits = (0..titles.len()).filter(|&i| hit(titles[i].to_lowercase()));
+        hits.next().filter(|_| hits.next().is_none())
+    };
+    only(&|t| t == q).or_else(|| only(&|t| t.contains(&q))).filter(|_| !q.is_empty())
+}
+
+/// Frame size in ffmpeg's description of the captured stream.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn captured_size(log: &str) -> Option<(u32, u32)> {
+    let line = log.lines().find(|l| l.contains("Video: wrapped_avframe"))?;
+    line.split([' ', ',']).filter_map(|t| t.split_once('x')).find_map(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+}
+
+/// A DirectShow video device: webcam, capture card, virtual camera.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
+struct VideoDevice {
+    /// Stable identifier (ffmpeg's "alternative name").
+    id: String,
+    name: String,
+}
+
+/// One way a video device can deliver pictures.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
+struct Mode {
+    /// `vcodec=...` or `pixel_format=...`
+    format: String,
+    width: u32,
+    height: u32,
+    max_fps: f64,
+}
+
+/// The video devices in the output of `ffmpeg -list_devices true -f dshow`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn dshow_devices(log: &str) -> Vec<VideoDevice> {
+    let mut out = Vec::new();
+    let mut name = None;
+    for line in log.lines() {
+        if let Some((_, rest)) = line.split_once("Alternative name \"") {
+            if let (Some(name), Some(id)) = (name.take(), rest.trim_end().strip_suffix('"')) {
+                out.push(VideoDevice { id: id.to_string(), name });
+            }
+        } else if let Some((_, rest)) = line.split_once("] \"") {
+            // Some virtual cameras are listed as "(none)".
+            let rest = rest.trim_end();
+            name = rest.strip_suffix("\" (video)").or_else(|| rest.strip_suffix("\" (none)")).map(String::from);
+        }
+    }
+    out
+}
+
+/// The modes in the output of `ffmpeg -list_options true -f dshow`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn dshow_modes(log: &str) -> Vec<Mode> {
+    let parse = |line: &str| {
+        let mut words = line.split_whitespace();
+        let format = words.find(|w| w.starts_with("vcodec=") || w.starts_with("pixel_format="))?.to_string();
+        let (_, max) = line.split_once(" max s=")?;
+        let mut max = max.split_whitespace();
+        let (w, h) = max.next()?.split_once('x')?;
+        let max_fps = max.next()?.strip_prefix("fps=")?.parse().ok()?;
+        Some(Mode { format, width: w.parse().ok()?, height: h.parse().ok()?, max_fps })
+    };
+    log.lines().filter_map(parse).collect()
+}
+
+/// The mode to ask for: smooth (24 fps or more) before large, then the largest picture, then the
+/// most fps up to `want`, then uncompressed before MJPEG before the rest.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pick_mode(modes: &[Mode], want: u32) -> Option<&Mode> {
+    let key = |m: &Mode| {
+        let fps = m.max_fps.min(want as f64);
+        let format = match m.format.as_str() {
+            f if f.starts_with("pixel_format=") => 2,
+            "vcodec=mjpeg" => 1,
+            _ => 0,
+        };
+        (fps >= 23.9, m.width as u64 * m.height as u64, (fps * 100.0) as u64, format)
+    };
+    modes.iter().max_by_key(|m| key(m))
+}
+
+/// Header of an endless WAV stream (`tag`: 1 = integer, 3 = float samples). Raw PCM would do,
+/// but ffmpeg reads it in ~85 ms blocks and the audio leaves in bursts; its WAV reader takes `-max_size`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wav_header(tag: u16, rate: u32, ch: u16, bytes: u16) -> Vec<u8> {
+    let block = ch * bytes;
+    let mut h = b"RIFF\xff\xff\xff\xffWAVEfmt ".to_vec();
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&tag.to_le_bytes());
+    h.extend_from_slice(&ch.to_le_bytes());
+    h.extend_from_slice(&rate.to_le_bytes());
+    h.extend_from_slice(&(rate * block as u32).to_le_bytes());
+    h.extend_from_slice(&block.to_le_bytes());
+    h.extend_from_slice(&(bytes * 8).to_le_bytes());
+    h.extend_from_slice(b"data\xff\xff\xff\xff");
+    h
+}
+
+/// Queues sound for direct listening; past `cap` bytes the oldest go, so the delay cannot grow.
+// shortcut: the two devices' clocks are not matched, so a rare click; resample if it is audible.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn hear_push(q: &mut std::collections::VecDeque<u8>, data: &[u8], cap: usize, block: usize) {
+    q.extend(data);
+    if q.len() > cap {
+        let keep = cap / 2 / block * block;
+        q.drain(..q.len() - keep);
+    }
+}
+
+/// Fills the output with queued sound, silence where there is none.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn hear_pop(q: &mut std::collections::VecDeque<u8>, out: &mut [u8]) {
+    let n = out.len().min(q.len());
+    for (o, b) in out.iter_mut().zip(q.drain(..n)) {
+        *o = b;
+    }
+    out[n..].fill(0);
+}
+
+/// Splits an Ogg stream into packets (Opus over Ogg from ffmpeg).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ogg_packets(mut r: impl std::io::Read, mut f: impl FnMut(Vec<u8>)) -> std::io::Result<()> {
+    let mut pkt = Vec::new();
+    loop {
+        let mut h = [0u8; 27];
+        r.read_exact(&mut h)?;
+        if &h[..4] != b"OggS" {
+            return Err(std::io::Error::other("bad ogg page"));
+        }
+        let mut segs = vec![0u8; h[26] as usize];
+        r.read_exact(&mut segs)?;
+        for s in segs {
+            let start = pkt.len();
+            pkt.resize(start + s as usize, 0);
+            r.read_exact(&mut pkt[start..])?;
+            if s < 255 {
+                f(std::mem::take(&mut pkt));
+            }
+        }
+    }
+}
+
+/// Keyframe test for one IVF AV1 temporal unit: NVENC repeats the sequence
+/// header OBU (type 1) on every keyframe.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn av1_is_key(tu: &[u8]) -> bool {
+    let mut p = 0;
+    while p < tu.len() {
+        let h = tu[p];
+        let ty = (h >> 3) & 15;
+        if ty == 1 {
+            return true;
+        }
+        p += 1 + ((h >> 2) & 1) as usize;
+        if h & 2 == 0 {
+            return false; // no size field: last OBU
+        }
+        let (mut len, mut shift) = (0usize, 0);
+        while p < tu.len() {
+            let c = tu[p];
+            p += 1;
+            len |= ((c & 127) as usize) << shift;
+            shift += 7;
+            if c & 128 == 0 || shift > 56 {
+                break;
+            }
+        }
+        p += len;
+    }
+    false
+}
+
+/// Splits Annex B H.264 into access units at each AUD (ffmpeg `-aud 1`).
+/// Returns complete AUs; keeps the trailing partial one in `buf`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn h264_split(buf: &mut Vec<u8>) -> Vec<(Vec<u8>, bool)> {
+    let mut auds = Vec::new();
+    let mut i = 0;
+    while i + 3 < buf.len() {
+        if buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1 {
+            if buf[i + 3] & 0x1f == 9 {
+                // include a 4th leading zero of a 4-byte start code
+                auds.push(if i > 0 && buf[i - 1] == 0 { i - 1 } else { i });
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for w in auds.windows(2) {
+        let au = buf[w[0]..w[1]].to_vec();
+        let key = au.windows(4).any(|x| x[0] == 0 && x[1] == 0 && x[2] == 1 && x[3] & 0x1f == 5);
+        out.push((au, key));
+    }
+    if auds.len() >= 2 {
+        buf.drain(..auds[auds.len() - 1]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_devices_are_listed() {
+        let log = "[in#0 @ 1] \"Cam A\" (video)\n[in#0 @ 1]   Alternative name \"@device_a\"\n\
+                   [in#0 @ 1] \"Mic\" (audio)\n[in#0 @ 1]   Alternative name \"@device_m\"\n\
+                   [in#0 @ 1] \"Virtual\" (none)\r\n[in#0 @ 1]   Alternative name \"@device_v\"\r\n";
+        let got: Vec<_> = dshow_devices(log).into_iter().map(|d| (d.name, d.id)).collect();
+        assert_eq!(got, [("Cam A".into(), "@device_a".into()), ("Virtual".into(), "@device_v".into())]);
+    }
+
+    #[test]
+    fn video_mode_choice() {
+        let log = "[in#0 @ 1]   pixel_format=yuyv422  min s=640x480 fps=5 max s=640x480 fps=30\n\
+                   [in#0 @ 1]   pixel_format=yuyv422  min s=1920x1080 fps=5 max s=1920x1080 fps=5 (tv, topleft)\n\
+                   [in#0 @ 1]   vcodec=h264  min s=1920x1080 fps=5 max s=1920x1080 fps=30\n\
+                   [in#0 @ 1]   vcodec=mjpeg  min s=1920x1080 fps=5 max s=1920x1080 fps=30\n\
+                   [in#0 @ 1]   vcodec=mjpeg  min s=1280x720 fps=5 max s=1280x720 fps=60.0002\n";
+        let modes = dshow_modes(log);
+        assert_eq!(modes.len(), 5);
+        let m = pick_mode(&modes, 60).unwrap();
+        assert_eq!((m.format.as_str(), m.width, m.max_fps), ("vcodec=mjpeg", 1920, 30.0), "smooth, large, MJPEG");
+        let slow = &modes[1..2];
+        assert_eq!(pick_mode(slow, 60).unwrap().width, 1920, "a slow mode is better than none");
+        assert!(pick_mode(&[], 60).is_none());
+    }
+
+    #[test]
+    fn window_by_title() {
+        let t = ["Notes - Editor", "Editor", "Game"];
+        assert_eq!(find_title(&t, "game"), Some(2));
+        assert_eq!(find_title(&t, "editor"), Some(1), "exact title wins over containing");
+        assert_eq!(find_title(&t, "notes"), Some(0));
+        assert_eq!(find_title(&t, "o"), None, "ambiguous");
+        assert_eq!(find_title(&t, "missing"), None);
+        assert_eq!(find_title(&["only"], ""), None);
+    }
+
+    #[test]
+    fn reads_the_captured_size() {
+        let log = "Input #0\n  Stream #0:0: Video: wrapped_avframe, d3d11(pc, gbr/bt709), 902x550, q=2-31, 200 kb/s\n";
+        assert_eq!(captured_size(log), Some((902, 550)));
+        assert_eq!(captured_size("Error opening input"), None);
+    }
+
+    #[test]
+    fn screen_choice() {
+        assert_eq!(parse_choice("\r\n", 2), Some(0));
+        assert_eq!(parse_choice(" 1\n", 2), Some(1));
+        assert_eq!(parse_choice("2", 2), None);
+        assert_eq!(parse_choice("-1", 2), None);
+        assert_eq!(parse_choice("x", 2), None);
+        assert_eq!(parse_choice("", 0), None);
+    }
+
+    #[test]
+    fn wav_header_describes_the_samples() {
+        let h = wav_header(3, 48_000, 2, 4);
+        assert_eq!(h.len(), 44);
+        assert_eq!((&h[..4], &h[8..16], &h[36..40]), (&b"RIFF"[..], &b"WAVEfmt "[..], &b"data"[..]));
+        assert_eq!(h[20..24], [3, 0, 2, 0]);
+        assert_eq!(u32::from_le_bytes(h[28..32].try_into().unwrap()), 384_000);
+        assert_eq!(h[32..36], [8, 0, 32, 0]);
+    }
+
+    #[test]
+    fn direct_listening_queue_stays_short_and_aligned() {
+        let mut q = Default::default();
+        hear_push(&mut q, &[1, 1, 2, 2], 8, 2);
+        hear_push(&mut q, &[3, 3, 4, 4, 5, 5], 8, 2);
+        assert_eq!(q, [4, 4, 5, 5], "oldest dropped, whole frames kept");
+        let mut out = [9; 6];
+        hear_pop(&mut q, &mut out);
+        assert_eq!(out, [4, 4, 5, 5, 0, 0]);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn ogg_parses_spanning_packets() {
+        let big = vec![7u8; 300]; // spans 2 lacing values: 255 + 45
+        let mut page = b"OggS".to_vec();
+        page.extend_from_slice(&[0; 22]);
+        page.push(3);
+        page.extend_from_slice(&[255, 45, 2]);
+        page.extend_from_slice(&big);
+        page.extend_from_slice(&[1, 2]);
+        let mut got = Vec::new();
+        let _ = ogg_packets(&page[..], |p| got.push(p));
+        assert_eq!(got, vec![big, vec![1, 2]]);
+    }
+
+    #[test]
+    fn av1_key_detection() {
+        // temporal delimiter (type 2, size 0) + sequence header (type 1, size 1)
+        assert!(av1_is_key(&[0x12, 0x00, 0x0a, 0x01, 0xff]));
+        // temporal delimiter + frame (type 6)
+        assert!(!av1_is_key(&[0x12, 0x00, 0x32, 0x01, 0xff]));
+    }
+
+    #[test]
+    fn h264_splits_on_aud() {
+        let aud = [0, 0, 0, 1, 9, 0xf0];
+        let idr = [0, 0, 1, 0x65, 0x88];
+        let p = [0, 0, 1, 0x41, 0x9a];
+        let mut buf = [&aud[..], &idr, &aud, &p, &aud].concat();
+        let aus = h264_split(&mut buf);
+        assert_eq!(aus.len(), 2);
+        assert!(aus[0].1 && !aus[1].1);
+        assert_eq!(aus[0].0, [&aud[..], &idr].concat());
+        assert_eq!(buf, aud);
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::{
+        collections::VecDeque,
+        io::{IsTerminal, Write},
+        os::windows::process::CommandExt,
+        process::Stdio,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use anyhow::{Context, Result, bail};
+    use bytes::Bytes;
+    use clap::Parser;
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use lynx::{Header, KIND_AUDIO, KIND_VIDEO, LayerInfo, MAX_FRAME, PubHello, StreamInit, frame_json};
+    use tokio::{
+        io::{AsyncReadExt, BufReader},
+        net::windows::named_pipe::ServerOptions,
+        process::Command,
+        sync::{mpsc, watch},
+        task::JoinHandle,
+    };
+    use windows_sys::Win32::{
+        System::Threading::CREATE_NO_WINDOW,
+        Foundation::{HWND, LPARAM, RECT},
+        Graphics::Gdi::{
+            DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC,
+            HMONITOR, MONITORINFOEXW,
+        },
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowTextW,
+            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_APPWINDOW,
+            WS_EX_TOOLWINDOW,
+        },
+    };
+    use wtransport::{ClientConfig, Connection, Endpoint, VarInt, quinn, tls::Sha256Digest};
+
+    /// Same token for every streamer built from this folder (from lynx.env), empty otherwise.
+    // shortcut: anyone holding the exe can extract it; per-user tokens on the relay if that matters.
+    pub(crate) const TOKEN: &str = match option_env!("LYNX_BUILD_TOKEN") {
+        Some(t) => t,
+        None => "",
+    };
+
+    #[derive(Parser)]
+    #[command(about = "Lynx streamer: share your screen into a Lynx room. Without arguments: settings window")]
+    pub(crate) struct Args {
+        /// Relay URL. Fixed for users; the hidden flag is only for testing against a local relay.
+        // The port is required: video goes over UDP straight to the relay, nginx on 443 only serves the page.
+        #[arg(long, hide = true, default_value = "https://lynx.francescocogliandro.com:4433")]
+        pub(crate) server: String,
+        #[arg(long)]
+        room: String,
+        /// Publish token. Built into the exe by package.ps1; without that it is required.
+        #[arg(long, env = "LYNX_TOKEN", hide = true, default_value = TOKEN, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        token: String,
+        /// Pin the relay's self-signed certificate (printed by lynx-server).
+        #[arg(long)]
+        cert_hash: Option<String>,
+        /// Passcode viewers must type to watch. Without it the room is open.
+        #[arg(long, env = "LYNX_PASSWORD", hide_env_values = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        password: Option<String>,
+        /// Show this room in the list on the viewer page.
+        #[arg(long)]
+        listed: bool,
+        /// Screen to share (0 = primary). Without it you are asked when there are several.
+        #[arg(long)]
+        monitor: Option<usize>,
+        /// Share one window instead of a screen: its title, or a part only that window has.
+        #[arg(long, conflicts_with = "monitor")]
+        window: Option<String>,
+        /// Same, by window handle: how the settings window passes its choice.
+        #[arg(long, hide = true, conflicts_with_all = ["monitor", "window"])]
+        pub(crate) hwnd: Option<u64>,
+        #[arg(long, default_value_t = 60)]
+        fps: u32,
+        /// Simulcast layers, best first: `source[:kbps]` then `height:kbps` entries.
+        /// Layers not smaller than the source are skipped.
+        #[arg(long, default_value = "source,1080:10000,720:4000,480:1500")]
+        layers: String,
+        /// Highest bitrate (kbps) of the full-resolution layer. Replaces the `source` bitrate of --layers.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1000..=80000))]
+        pub(crate) max_kbps: Option<u32>,
+        #[arg(long, value_parser = ["av1", "h264"], default_value = "av1")]
+        codec: String,
+        #[arg(long, value_parser = ["nvenc", "amf"], default_value = "nvenc")]
+        encoder: String,
+        /// NVENC preset p1 (fastest) .. p7 (best). `auto`: p7 up to 1440p, p5 above (GPU time).
+        #[arg(long, default_value = "auto")]
+        preset: String,
+        /// Anti-stutter buffer on the viewers, in ms: more is smoother and later. 0 = lowest latency.
+        #[arg(long, default_value_t = 150, value_parser = clap::value_parser!(u32).range(0..=1000))]
+        pub(crate) buffer_ms: u32,
+        /// Share a video device (webcam, capture card, virtual camera) instead of a screen:
+        /// part of its name.
+        #[arg(long, conflicts_with_all = ["monitor", "window", "hwnd"])]
+        pub(crate) video_device: Option<String>,
+        /// Hear the shared recording device (e.g. a capture card) on the default playback device.
+        #[arg(long, conflicts_with = "no_audio")]
+        pub(crate) hear: bool,
+        /// Write a small raw picture of the video device to stdout: the settings window's preview.
+        #[arg(long, hide = true, requires = "video_device")]
+        pub(crate) preview: bool,
+        /// Seconds between keyframes (= worst-case wait when a viewer joins or switches layer).
+        #[arg(long, default_value_t = 2)]
+        gop_sec: u32,
+        #[arg(long, default_value_t = 128)]
+        audio_kbps: u32,
+        #[arg(long)]
+        no_audio: bool,
+        /// Audio source: part of a device name. A playback device sends what it plays, a recording
+        /// device (microphone, line in) what it hears. Default: what plays on the default device.
+        #[arg(long, conflicts_with = "no_audio")]
+        pub(crate) audio_device: Option<String>,
+        #[arg(long, default_value = "ffmpeg")]
+        ffmpeg: String,
+        /// Exit when stdin closes (how the settings window stops the stream).
+        #[arg(long, hide = true)]
+        stop_on_stdin_close: bool,
+    }
+
+    /// The ffmpeg shipped inside the exe: unpacked on first start, then reused.
+    #[cfg(feature = "bundle-ffmpeg")]
+    fn bundled_ffmpeg() -> Result<String> {
+        const XZ: &[u8] = include_bytes!("../../vendor/ffmpeg.exe.xz");
+        let local = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA not set")?;
+        let path = unpack(XZ, &std::path::Path::new(&local).join("Lynx"))?;
+        path.into_os_string().into_string().map_err(|p| anyhow::anyhow!("path is not unicode: {p:?}"))
+    }
+
+    #[cfg(feature = "bundle-ffmpeg")]
+    fn unpack(xz: &[u8], dir: &std::path::Path) -> Result<std::path::PathBuf> {
+        use std::hash::Hasher;
+        // The name follows the content, so an updated exe unpacks its own ffmpeg.
+        let mut id = std::hash::DefaultHasher::new();
+        id.write(xz);
+        let path = dir.join(format!("ffmpeg-{:016x}.exe", id.finish()));
+        if !path.exists() {
+            eprintln!("first start: unpacking ffmpeg to {} (a few seconds)", path.display());
+            std::fs::create_dir_all(dir)?;
+            // Unpack aside then rename, so an interrupted start never leaves a broken exe.
+            let tmp = dir.join(format!("ffmpeg-{}.tmp", std::process::id()));
+            std::io::copy(&mut liblzma::read::XzDecoder::new(xz), &mut std::fs::File::create(&tmp)?)?;
+            std::fs::rename(&tmp, &path)?;
+            // Copies left by older builds are 200 MB each. One in use cannot be removed: it stays.
+            for old in std::fs::read_dir(dir)?.flatten().map(|e| e.path()) {
+                let name = old.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name.starts_with("ffmpeg-") && name.ends_with(".exe") && old != path {
+                    let _ = std::fs::remove_file(&old);
+                }
+            }
+        }
+        Ok(path)
+    }
+
+    #[cfg(all(test, feature = "bundle-ffmpeg"))]
+    #[test]
+    fn unpacks_once_and_rejects_corruption() {
+        let dir = std::env::temp_dir().join(format!("lynx-unpack-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, other) = (dir.join("ffmpeg-0000.exe"), dir.join("keep.txt"));
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::write(&other, b"mine").unwrap();
+        let mut enc = liblzma::write::XzEncoder::new(Vec::new(), 6);
+        enc.write_all(b"fake ffmpeg").unwrap();
+        let mut xz = enc.finish().unwrap();
+        let path = unpack(&xz, &dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"fake ffmpeg");
+        assert!(!old.exists() && other.exists());
+        assert_eq!(unpack(&xz, &dir).unwrap(), path);
+        let middle = xz.len() / 2;
+        xz[middle] ^= 1;
+        assert!(unpack(&xz, &dir).is_err());
+        assert!(path.exists(), "a failed unpack removes nothing");
+        assert!(unpack(&xz[..middle], &dir).is_err(), "truncated");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Size of the settings window's preview (RGBA).
+    pub(crate) const PREVIEW: (usize, usize) = (960, 540);
+    // shortcut: 30 fps keeps the raw pipe at 60 MB/s; share a GPU texture if 60 fps is needed.
+    const PREVIEW_FPS: u32 = 30;
+
+    /// The screen is captured at this multiple of the target fps, then thinned out.
+    const OVERSAMPLE: u32 = 4;
+
+    #[cfg(test)]
+    #[test]
+    fn encoder_gets_rates_scaled_for_the_capture_rate() {
+        let args = |extra: &str| {
+            let line = format!("lynx-stream --room r --token t --preset p7 {extra}");
+            encoder_args(&Args::try_parse_from(line.split_whitespace()).unwrap(), 12_000, OVERSAMPLE).join(" ")
+        };
+        let plain = Args::try_parse_from(["x", "--room=r", "--token=t"]).unwrap();
+        assert!(encoder_args(&plain, 12_000, 1).join(" ").contains("-b:v 10000k"), "a device: no scaling");
+        let nv = args("");
+        assert!(nv.contains("-b:v 40000k -maxrate 40000k -bufsize 2400k"), "{nv}");
+        assert!(nv.contains("-rc vbr -cq 24"), "{nv}");
+        assert!(args("--codec h264").contains("-cq 21"));
+        let amf = args("--encoder amf");
+        assert!(amf.contains("-b:v 48000k -maxrate 48000k -bufsize 2400k") && amf.contains("-rc cbr"), "{amf}");
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--max-kbps=90000"]).is_err());
+    }
+
+    struct Layer {
+        width: u32,
+        height: u32,
+        kbps: u32,
+    }
+
+    enum Msg {
+        Video { layer: u8, key: bool, ts_us: u64, data: Vec<u8> },
+        Audio(Bytes),
+    }
+
+    #[tokio::main]
+    pub async fn main() -> Result<()> {
+        let mut a = Args::parse();
+        #[cfg(feature = "bundle-ffmpeg")]
+        if a.ffmpeg == "ffmpeg" {
+            a.ffmpeg = bundled_ffmpeg().context("unpacking ffmpeg")?;
+        }
+        let (capture, sw, sh, fps) = if let Some(query) = &a.video_device {
+            let (device, mode) = choose_device(&a.ffmpeg, query, a.fps)?;
+            // Encoders need even sizes; the filter scales an odd one by that single pixel.
+            let (w, h) = (mode.width & !1, mode.height & !1);
+            if w < MIN_WIDTH || h < MIN_HEIGHT {
+                bail!("video device picture too small ({w}x{h})");
+            }
+            let fps = (mode.max_fps.min(a.fps as f64).round() as u32).max(1);
+            (Capture::Device(device, mode), w, h, fps)
+        } else if let Some(h) = choose_window(&a)? {
+            let (w, height) = window_size(&a.ffmpeg, h).await?;
+            if w < MIN_WIDTH || height < MIN_HEIGHT {
+                bail!("window too small ({w}x{height}), the encoder needs at least {MIN_WIDTH}x{MIN_HEIGHT}");
+            }
+            (Capture::Gpu(Source::Window(h)), w, height, a.fps)
+        } else {
+            let screen = choose_monitor(a.monitor)?;
+            (Capture::Gpu(Source::Monitor(screen.handle)), screen.width, screen.height, a.fps)
+        };
+        if a.preset == "auto" {
+            a.preset = if sh > 1440 { "p5" } else { "p7" }.into();
+        }
+        let mut layers = plan_layers(&a.layers, sw, sh, &a.codec)?;
+        if let Some(k) = a.max_kbps {
+            layers[0].kbps = k;
+        }
+        let h264 = a.codec == "h264";
+        let init = StreamInit {
+            layers: layers
+                .iter()
+                .map(|l| LayerInfo {
+                    codec: codec_string(h264, ten_bit(&a), l.width, l.height, fps),
+                    width: l.width,
+                    height: l.height,
+                    fps,
+                    kbps: l.kbps,
+                })
+                .collect(),
+            audio: !a.no_audio,
+            buffer_ms: a.buffer_ms,
+        };
+        eprintln!("viewer buffer: {} ms", init.buffer_ms);
+        for l in &init.layers {
+            eprintln!("layer {}x{} @ {} kbps ({})", l.width, l.height, l.kbps, l.codec);
+        }
+
+        // Resolved before anything starts: a missing device must never turn into another source.
+        let audio_source = match &a.audio_device {
+            Some(q) => Some(find_audio(audio_devices(), q)?),
+            None => None,
+        };
+
+        let (tx, rx) = mpsc::channel::<Msg>(512);
+        let start = Instant::now();
+        let mut dead = match &capture {
+            Capture::Gpu(source) => spawn_video(&a, *source, &layers, start, tx.clone()).await?,
+            Capture::Device(device, mode) => {
+                let input = device_input(device, mode, a.fps);
+                spawn_device(&a, input, &layers, start, tx.clone())?
+            }
+        };
+        let audio = if a.no_audio {
+            None
+        } else {
+            match spawn_audio(&a, audio_source.as_ref(), start, tx.clone()) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    eprintln!("audio disabled: {e:#}");
+                    None
+                }
+            }
+        };
+        drop(tx);
+
+        let (stop_tx, mut stop) = mpsc::channel::<()>(1);
+        if a.stop_on_stdin_close {
+            // A plain thread: a pending tokio stdin read would keep the runtime from shutting down.
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                let _ = stop_tx.blocking_send(());
+            });
+        }
+
+        let r = tokio::select! {
+            r = network(&a, PubHello { password: a.password.clone(), listed: a.listed, init }, rx) => r,
+            Some(why) = dead.recv() => match capture {
+                // SAFETY: IsWindow accepts any value.
+                Capture::Gpu(Source::Window(h)) if unsafe { IsWindow(h as usize as HWND) } == 0 => {
+                    Err(anyhow::anyhow!("the shared window was closed"))
+                }
+                Capture::Device(d, _) => {
+                    Err(anyhow::anyhow!("'{}' stopped: unplugged, or used by another program? ({why})", d.name))
+                }
+                _ => Err(anyhow::anyhow!(why)),
+            },
+            Some(()) = stop.recv() => Ok(()),
+            _ = tokio::signal::ctrl_c() => Ok(()),
+        };
+        // Kill it: left to flush into pipes that are closing, it logs alarming errors on stop.
+        if let Some(mut c) = audio {
+            let _ = c.kill();
+        }
+        r
+    }
+
+    pub(crate) struct Monitor {
+        handle: u64,
+        name: String,
+        /// Physical pixels (not affected by Windows display scaling).
+        width: u32,
+        height: u32,
+        x: i32,
+        y: i32,
+        primary: bool,
+    }
+
+    impl std::fmt::Display for Monitor {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let primary = if self.primary { ", primary" } else { "" };
+            write!(f, "{} {}x{} at ({},{}){primary}", self.name, self.width, self.height, self.x, self.y)
+        }
+    }
+
+    /// Active screens, primary first, then left to right.
+    pub(crate) fn monitors() -> Vec<Monitor> {
+        unsafe extern "system" fn add(h: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> windows_sys::core::BOOL {
+            // SAFETY: `out` is the Vec passed below, alive for the whole enumeration.
+            let out = unsafe { &mut *(out as *mut Vec<Monitor>) };
+            // SAFETY: plain C structs, all-zero is a valid initial value.
+            let (mut info, mut mode): (MONITORINFOEXW, DEVMODEW) = unsafe { std::mem::zeroed() };
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            mode.dmSize = size_of::<DEVMODEW>() as u16;
+            // SAFETY: both structs are sized as declared; szDevice is NUL terminated by Windows.
+            let ok = unsafe {
+                GetMonitorInfoW(h, (&raw mut info).cast()) != 0
+                    && EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0
+            };
+            if ok {
+                let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+                out.push(Monitor {
+                    handle: h as usize as u64,
+                    name: String::from_utf16_lossy(&info.szDevice[..len]).trim_start_matches(r"\\.\").to_string(),
+                    width: mode.dmPelsWidth,
+                    height: mode.dmPelsHeight,
+                    x: info.monitorInfo.rcMonitor.left,
+                    y: info.monitorInfo.rcMonitor.top,
+                    primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                });
+            }
+            1 // keep enumerating
+        }
+        let mut out: Vec<Monitor> = Vec::new();
+        // SAFETY: the callback only runs during this call.
+        unsafe {
+            EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(add), (&raw mut out) as LPARAM);
+        }
+        out.sort_by_key(|m| (!m.primary, m.x, m.y));
+        out
+    }
+
+    /// `--monitor` if given, else ask on the terminal when there is a choice, else the primary.
+    fn choose_monitor(wanted: Option<usize>) -> Result<Monitor> {
+        let mut all = monitors();
+        if all.is_empty() {
+            bail!("no screen found");
+        }
+        let list: String = all.iter().enumerate().map(|(i, m)| format!("  [{i}] {m}\n")).collect();
+        let i = match wanted {
+            Some(i) if i < all.len() => i,
+            Some(i) => bail!("no screen {i}, available:\n{list}"),
+            None if all.len() > 1 && std::io::stdin().is_terminal() => loop {
+                eprint!("Screens:\n{list}Screen to share [0]: ");
+                let mut line = String::new();
+                if std::io::stdin().read_line(&mut line)? == 0 {
+                    bail!("no screen chosen");
+                }
+                if let Some(i) = parse_choice(&line, all.len()) {
+                    break i;
+                }
+            },
+            None => 0,
+        };
+        let m = all.swap_remove(i);
+        eprintln!("sharing screen [{i}] {m}");
+        Ok(m)
+    }
+
+    pub(crate) struct Window {
+        pub(crate) handle: u64,
+        pub(crate) title: String,
+    }
+
+    /// The windows a user would recognise on the taskbar, front to back. Minimized ones are
+    /// left out: Windows produces no picture for them.
+    pub(crate) fn windows() -> Vec<Window> {
+        unsafe extern "system" fn add(h: HWND, out: LPARAM) -> windows_sys::core::BOOL {
+            // SAFETY: `out` is the Vec passed below, alive for the whole enumeration.
+            let out = unsafe { &mut *(out as *mut Vec<Window>) };
+            let (mut title, mut class) = ([0u16; 256], [0u16; 64]);
+            let (mut pid, mut cloaked) = (0u32, 0u32);
+            // SAFETY: `h` comes from the enumeration.
+            unsafe { GetWindowThreadProcessId(h, &mut pid) };
+            // Our own windows are skipped before anything else: asking one for its title sends it a
+            // message, which re-enters the settings window while it is drawing and freezes it.
+            if pid == std::process::id() {
+                return 1;
+            }
+            // SAFETY: as above; every buffer is passed with its real size.
+            let (shown, len, class_len) = unsafe {
+                let style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+                // Cloaked: on another virtual desktop, or a suspended app that only looks open.
+                DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
+                let shown = IsWindowVisible(h) != 0
+                    && IsIconic(h) == 0
+                    && style & WS_EX_TOOLWINDOW == 0
+                    && (GetWindow(h, GW_OWNER).is_null() || style & WS_EX_APPWINDOW != 0);
+                let len = GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32);
+                let class_len = GetClassNameW(h, class.as_mut_ptr(), class.len() as i32);
+                (shown, len.max(0) as usize, class_len.max(0) as usize)
+            };
+            let desktop = String::from_utf16_lossy(&class[..class_len]) == "Progman";
+            if shown && len > 0 && cloaked == 0 && !desktop {
+                out.push(Window { handle: h as usize as u64, title: String::from_utf16_lossy(&title[..len]) });
+            }
+            1 // keep enumerating
+        }
+        let mut out: Vec<Window> = Vec::new();
+        // SAFETY: the callback only runs during this call.
+        unsafe { EnumWindows(Some(add), (&raw mut out) as LPARAM) };
+        out
+    }
+
+    /// The window asked for with `--window` or `--hwnd`; `None` means a screen is shared.
+    fn choose_window(a: &Args) -> Result<Option<u64>> {
+        if a.window.is_none() && a.hwnd.is_none() {
+            return Ok(None);
+        }
+        let mut all = windows();
+        let titles: Vec<&str> = all.iter().map(|w| w.title.as_str()).collect();
+        let found = match a.hwnd {
+            Some(h) => all.iter().position(|w| w.handle == h),
+            None => find_title(&titles, a.window.as_deref().unwrap_or_default()),
+        };
+        let Some(i) = found else {
+            let list: String = titles.iter().map(|t| format!("  {t}\n")).collect();
+            bail!("window not found (closed, minimized, or the title matches several), open windows:\n{list}");
+        };
+        let w = all.swap_remove(i);
+        eprintln!("sharing window '{}'", w.title);
+        Ok(Some(w.handle))
+    }
+
+    /// The size ffmpeg captures a window at: its content, rounded down to even numbers.
+    async fn window_size(ffmpeg: &str, hwnd: u64) -> Result<(u32, u32)> {
+        let probe = Command::new(ffmpeg)
+            .args(["-hide_banner", "-filter_complex"])
+            .arg(format!("gfxcapture=hwnd={hwnd}:width=-2:height=-2[v]"))
+            .args(["-map", "[v]", "-frames:v", "1", "-f", "null", "-"])
+            .kill_on_drop(true)
+            .output();
+        let out = tokio::time::timeout(Duration::from_secs(10), probe)
+            .await
+            .context("the window shows no picture: is it minimized?")?
+            .context("running ffmpeg (is it installed and in PATH?)")?;
+        captured_size(&String::from_utf8_lossy(&out.stderr)).context("this window cannot be captured")
+    }
+
+    /// Smallest picture both hardware encoders accept.
+    const MIN_WIDTH: u32 = 160;
+    const MIN_HEIGHT: u32 = 120;
+
+    /// What is being shared.
+    enum Capture {
+        Gpu(Source),
+        Device(VideoDevice, Mode),
+    }
+
+    /// ffmpeg's description of the video devices (`query` = None) or of one device's modes.
+    fn dshow_query(ffmpeg: &str, device: Option<&str>) -> Result<String> {
+        let (option, input) = match device {
+            Some(id) => ("-list_options", format!("video={id}")),
+            None => ("-list_devices", "dummy".to_string()),
+        };
+        let out = std::process::Command::new(ffmpeg)
+            .args(["-hide_banner", option, "true", "-f", "dshow", "-i", &input])
+            .stdin(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW) // the settings window has no console to share
+            .output()
+            .context("running ffmpeg (is it installed and in PATH?)")?;
+        Ok(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+
+    /// Names and ids for the settings window; `ffmpeg` is its ffmpeg setting.
+    pub(crate) fn video_devices(ffmpeg: &str) -> Result<Vec<(String, String)>> {
+        #[cfg(feature = "bundle-ffmpeg")]
+        let bundled = if ffmpeg == "ffmpeg" { Some(bundled_ffmpeg()?) } else { None };
+        #[cfg(feature = "bundle-ffmpeg")]
+        let ffmpeg = bundled.as_deref().unwrap_or(ffmpeg);
+        Ok(dshow_devices(&dshow_query(ffmpeg, None)?).into_iter().map(|d| (d.id, d.name)).collect())
+    }
+
+    /// The device meant by `--video-device` (its id, or a part of its name) and the mode to use.
+    fn choose_device(ffmpeg: &str, query: &str, want_fps: u32) -> Result<(VideoDevice, Mode)> {
+        let mut all = dshow_devices(&dshow_query(ffmpeg, None)?);
+        let names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
+        let Some(i) = all.iter().position(|d| d.id == query).or_else(|| find_title(&names, query)) else {
+            let list: String = all.iter().map(|d| format!("  {}  (id {})\n", d.name, d.id)).collect();
+            bail!("video device not found (unplugged, or the name matches several), available:\n{list}");
+        };
+        let device = all.swap_remove(i);
+        let modes = dshow_modes(&dshow_query(ffmpeg, Some(&device.id))?);
+        let mode = pick_mode(&modes, want_fps).context("the video device offers no usable format")?.clone();
+        eprintln!(
+            "sharing video device '{}': {}x{} up to {} fps ({})",
+            device.name, mode.width, mode.height, mode.max_fps, mode.format
+        );
+        Ok((device, mode))
+    }
+
+    /// ffmpeg input options opening `device` in `mode`.
+    fn device_input(device: &VideoDevice, mode: &Mode, want_fps: u32) -> Vec<String> {
+        let fps = mode.max_fps.min(want_fps as f64);
+        let (key, value) = mode.format.split_once('=').unwrap_or(("pixel_format", "yuyv422"));
+        [
+            "-f", "dshow", "-rtbufsize", "256M",
+            "-video_size", &format!("{}x{}", mode.width, mode.height),
+            "-framerate", &fps.to_string(),
+            &format!("-{key}"), value,
+            "-i", &format!("video={}", device.id),
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    /// Splits one input into the layers (and the preview), scaled on the CPU.
+    fn device_graph(layers: &[Layer], preview: bool) -> String {
+        let n = layers.len() + usize::from(preview);
+        let split: String = (0..n).map(|i| format!("[s{i}]")).collect();
+        let mut graph = format!("[0:v]setpts=PTS-STARTPTS,split={n}{split}");
+        for (i, l) in layers.iter().enumerate() {
+            // Webcam MJPEG is full range: convert to the video range the other sources use.
+            let (w, h) = (l.width, l.height);
+            graph += &format!(";[s{i}]scale={w}:{h}:flags=bicubic:out_range=tv,format=yuv420p[v{i}]");
+        }
+        if preview {
+            let ((w, h), i) = (PREVIEW, layers.len());
+            let fit = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=fast_bilinear");
+            graph += &format!(";[s{i}]fps={PREVIEW_FPS},{fit},format=rgba,pad={w}:{h}:-1:-1[preview]");
+        }
+        graph
+    }
+
+    /// One ffmpeg for all layers (a device can only be opened once), each layer coming back
+    /// through a pipe of its own.
+    fn spawn_device(
+        a: &Args,
+        input: Vec<String>,
+        layers: &[Layer],
+        start: Instant,
+        tx: mpsc::Sender<Msg>,
+    ) -> Result<mpsc::Receiver<String>> {
+        static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut cmd = Command::new(&a.ffmpeg);
+        cmd.args(["-hide_banner", "-nostats", "-loglevel", "warning", "-y"])
+            .args(input)
+            .args(["-filter_complex", &device_graph(layers, a.preview)]);
+        for (i, l) in layers.iter().enumerate() {
+            let pipe = format!(r"\\.\pipe\lynx-{}-{run}-{i}", std::process::id());
+            let server = ServerOptions::new()
+                .first_pipe_instance(true) // nobody else may own the name already
+                .access_outbound(false)
+                .in_buffer_size(1 << 20)
+                .create(&pipe)
+                .context("creating a pipe")?;
+            // The device delivers at the rate ffmpeg is told: no oversampling to compensate.
+            cmd.args(["-map", &format!("[v{i}]")]).args(encoder_args(a, l.kbps, 1)).arg(&pipe);
+            let (tx, h264) = (tx.clone(), a.codec == "h264");
+            tokio::spawn(async move {
+                let read = async {
+                    server.connect().await?;
+                    read_layer(server, i as u8, h264, start, tx).await
+                };
+                if let Err(e) = read.await {
+                    eprintln!("layer {i} reader stopped: {e:#}");
+                }
+            });
+        }
+        if a.preview {
+            // ffmpeg inherits our stdout, so the frames reach the settings window directly.
+            cmd.args(["-map", "[preview]", "-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
+        }
+        let mut child = cmd.stdin(Stdio::null()).kill_on_drop(true).spawn().context("starting ffmpeg")?;
+        let (dead_tx, dead_rx) = mpsc::channel(1);
+        tokio::spawn(async move {
+            let s = child.wait().await;
+            let _ = dead_tx.send(format!("ffmpeg (video device) exited: {s:?}")).await;
+        });
+        Ok(dead_rx)
+    }
+
+    /// Runs the real multi-layer pipeline on a generated picture. Needs ffmpeg and an NVIDIA GPU:
+    /// `cargo test -- --ignored`.
+    #[cfg(test)]
+    #[tokio::test]
+    #[ignore]
+    async fn one_input_feeds_every_layer_through_pipes() {
+        let a = Args::try_parse_from(["x", "--room=r", "--token=t", "--preset=p5"]).unwrap();
+        let layers = plan_layers(&a.layers, 1280, 720, "av1").unwrap();
+        assert!(layers.len() > 1);
+        let input = ["-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=3"].map(String::from).to_vec();
+        let (tx, mut rx) = mpsc::channel(512);
+        let mut dead = spawn_device(&a, input, &layers, Instant::now(), tx).unwrap();
+        let mut frames = vec![0; layers.len()];
+        let mut first_is_key = vec![None; layers.len()];
+        while let Some(Msg::Video { layer, key, .. }) = rx.recv().await {
+            frames[layer as usize] += 1;
+            first_is_key[layer as usize].get_or_insert(key);
+        }
+        assert!(dead.recv().await.unwrap().contains("exited"));
+        assert!(frames.iter().all(|&n| n == 90), "{frames:?}");
+        assert!(first_is_key.iter().all(|&k| k == Some(true)));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn device_command_pieces() {
+        let d = VideoDevice { id: "@device_a".into(), name: "Cam".into() };
+        let m = Mode { format: "vcodec=mjpeg".into(), width: 1920, height: 1080, max_fps: 30.0 };
+        let input = device_input(&d, &m, 60).join(" ");
+        assert!(input.contains("-video_size 1920x1080 -framerate 30 -vcodec mjpeg -i video=@device_a"), "{input}");
+        let layers = [Layer { width: 640, height: 360, kbps: 1 }, Layer { width: 320, height: 180, kbps: 1 }];
+        let g = device_graph(&layers, true);
+        assert!(g.contains("split=3[s0][s1][s2]") && g.contains(";[s2]fps=30,scale=960:540:") && g.ends_with("[preview]"), "{g}");
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--preview"]).is_err(), "devices only");
+        let g = device_graph(&layers, false);
+        assert!(g.contains("split=2[s0][s1]") && g.ends_with("[s1]scale=320:180:flags=bicubic:out_range=tv,format=yuv420p[v1]"), "{g}");
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--video-device=a", "--monitor=0"]).is_err());
+    }
+
+    /// What ffmpeg captures.
+    #[derive(Clone, Copy)]
+    enum Source {
+        Monitor(u64),
+        Window(u64),
+    }
+
+    impl Source {
+        /// `gfxcapture` options choosing the source and the size of layer `i`.
+        fn options(self, i: usize, l: &Layer) -> String {
+            let size = |mode: &str| format!(":width={}:height={}:resize_mode={mode}:scale_mode=bicubic", l.width, l.height);
+            match self {
+                // The full-resolution layer of a screen is captured as is.
+                Source::Monitor(h) if i == 0 => format!("hmonitor={h}"),
+                Source::Monitor(h) => format!("hmonitor={h}{}", size("scale")),
+                // A window can be resized while shared: keep the announced size and its shape.
+                Source::Window(h) => format!("hwnd={h}{}", size("scale_aspect")),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn capture_options_and_layers_of_a_narrow_window() {
+        let l = Layer { width: 640, height: 360, kbps: 1 };
+        assert_eq!(Source::Monitor(7).options(0, &l), "hmonitor=7");
+        assert!(Source::Monitor(7).options(1, &l).ends_with("resize_mode=scale:scale_mode=bicubic"));
+        assert_eq!(Source::Window(9).options(0, &l), "hwnd=9:width=640:height=360:resize_mode=scale_aspect:scale_mode=bicubic");
+        // 480 px high from a 200x900 window would be 106 px wide: too small to encode.
+        let narrow = plan_layers("source,720:4000,480:1500", 200, 900, "av1").unwrap();
+        assert_eq!(narrow.iter().map(|l| (l.width, l.height)).collect::<Vec<_>>(), [(200, 900), (160, 720)]);
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--window=a", "--monitor=1"]).is_err());
+    }
+
+    fn plan_layers(spec: &str, sw: u32, sh: u32, codec: &str) -> Result<Vec<Layer>> {
+        let even = |v: f64| ((v / 2.0).round() as u32 * 2).max(2);
+        let auto = |h: u32| {
+            let k = match h {
+                2000.. => 28_000,
+                1400.. => 16_000,
+                1000.. => 10_000,
+                700.. => 4_000,
+                _ => 1_500,
+            };
+            if codec == "h264" { k * 3 / 2 } else { k }
+        };
+        let mut out: Vec<Layer> = Vec::new();
+        for item in spec.split(',').map(str::trim) {
+            let (h, k) = item.split_once(':').map_or((item, None), |(h, k)| (h, Some(k)));
+            let (w, h) = if h == "source" {
+                (sw, sh)
+            } else {
+                let h: u32 = h.parse().with_context(|| format!("bad layer {item}"))?;
+                if out.iter().any(|l| l.height <= h) || h >= sh {
+                    continue; // not smaller than an existing layer
+                }
+                let size = (even(h as f64 * sw as f64 / sh as f64), even(h as f64));
+                if size.0 < MIN_WIDTH || size.1 < MIN_HEIGHT {
+                    continue; // too small to encode
+                }
+                size
+            };
+            let kbps = match k {
+                Some(k) => k.parse().with_context(|| format!("bad bitrate in {item}"))?,
+                None => auto(h),
+            };
+            out.push(Layer { width: w, height: h, kbps });
+        }
+        if out.is_empty() || out[0].height != sh {
+            bail!("--layers must start with `source`");
+        }
+        Ok(out)
+    }
+
+    /// AV1 on NVENC is encoded in 10 bit from the 8 bit capture: less banding in skies and
+    /// shadows at the same bitrate; browsers decode it (in hardware on recent GPUs).
+    fn ten_bit(a: &Args) -> bool {
+        a.codec == "av1" && a.encoder == "nvenc"
+    }
+
+    fn codec_string(h264: bool, ten_bit: bool, w: u32, h: u32, fps: u32) -> String {
+        let rate = w as u64 * h as u64 * fps as u64;
+        if h264 {
+            let lvl = match rate {
+                ..=124_416_000 => "2a",
+                ..=221_184_000 => "33",
+                _ => "34",
+            };
+            format!("avc1.6400{lvl}")
+        } else {
+            let lvl = match rate {
+                ..=133_693_440 => "09",
+                ..=267_386_880 => "12",
+                _ => "13",
+            };
+            format!("av01.0.{lvl}M.{}", if ten_bit { "10" } else { "08" })
+        }
+    }
+
+    /// `oversample`: how many times the real frame rate ffmpeg believes the input has.
+    fn encoder_args(a: &Args, kbps: u32, oversample: u32) -> Vec<String> {
+        let enc = format!("{}_{}", a.codec, a.encoder);
+        let mut v: Vec<String> = vec!["-c:v".into(), enc];
+        let nvenc = a.encoder == "nvenc";
+        // ffmpeg tells the encoder the capture rate (fps x OVERSAMPLE), so it budgets each frame as
+        // if that many arrived: rates must be scaled up or the output is a quarter of what was asked.
+        // NVENC VBR overshoots its maximum by up to 20%, hence 5/6. The VBV stays in real bits.
+        let told = kbps.saturating_mul(oversample);
+        let told = if nvenc { told / 6 * 5 } else { told };
+        let common = format!(
+            // Small VBV (~200 ms) keeps keyframes from bursting far above the link rate.
+            // Keyframes by time, not frame count: capture is variable-rate (no frames on a static screen).
+            "-b:v {told}k -maxrate {told}k -bufsize {}k -g 100000 -force_key_frames expr:gte(t,n_forced*{}) -bf 0",
+            kbps / 5,
+            a.gop_sec.max(1)
+        );
+        let vendor = if nvenc {
+            // VBR at constant quality: when little moves, the few frames get the bits to stay sharp,
+            // up to the maximum. cq scales differ: AV1 0-63, H.264 0-51.
+            // forced-idr: forced keyframes must be real IDR/KEY frames (with sequence header), not intra-only.
+            // multipass qres + AQ: measurably better quality, still far below the GPU's budget.
+            let cq = if a.codec == "av1" { 24 } else { 21 };
+            let mut o = format!(
+                "-preset {} -tune ull -rc vbr -cq {cq} -zerolatency 1 -delay 0 -multipass qres -spatial-aq 1 -temporal-aq 1 -forced-idr 1",
+                a.preset
+            );
+            if ten_bit(a) {
+                o += " -highbitdepth 1";
+            }
+            o
+        } else {
+            "-usage ultralowlatency -rc cbr -quality speed".to_string()
+        };
+        v.extend(common.split(' ').chain(vendor.split(' ')).map(String::from));
+        if a.codec == "h264" {
+            v.extend(["-aud", "1", "-f", "h264"].map(String::from));
+        } else {
+            v.extend(["-f", "ivf"].map(String::from));
+        }
+        // passthrough: never let the CLI duplicate frames to fake a constant rate (bursts of dups).
+        // Fine time base: at the default 1/fps two jittery frames share a tick, and from then on
+        // ffmpeg rewrites (and logs) the timestamp of every frame.
+        v.extend(["-fps_mode", "passthrough", "-enc_time_base", "1/90000", "-flush_packets", "1"].map(String::from));
+        v
+    }
+
+    /// One ffmpeg per layer: several Windows Graphics Capture sessions inside one process
+    /// starve each other (measured: 7 fps instead of 60), separate processes do not.
+    /// Returns a channel that fires when any of them exits.
+    async fn spawn_video(
+        a: &Args,
+        source: Source,
+        layers: &[Layer],
+        start: Instant,
+        tx: mpsc::Sender<Msg>,
+    ) -> Result<mpsc::Receiver<String>> {
+        let (dead_tx, dead_rx) = mpsc::channel(layers.len());
+        let h264 = a.codec == "h264";
+        for (i, l) in layers.iter().enumerate() {
+            // Windows Graphics Capture is event driven: no Sleep() pacing, whose 15.6 ms timer
+            // granularity made ddagrab emit frames in uneven pairs. Capture at 4x the target
+            // rate, stamp frames with the wall clock, then keep at most one per 1/fps slot
+            // (drop-only: unlike `fps`, it never invents duplicates after a static period).
+            // Lower layers are scaled by the capture itself, on the GPU.
+            let target = source.options(i, l);
+            let (rate, s) = (a.fps * OVERSAMPLE, format!("{:.5}", 1.0 / a.fps as f64));
+            // ld(0) = start of the next slot; 4 ms tolerance absorbs vsync quantization.
+            let graph = format!(
+                r"gfxcapture={target}:max_framerate={rate},setpts=(RTCTIME-RTCSTART)/(TB*1000000),select='if(gte(t\,ld(0)-0.004)\,st(0\,if(gt(t\,ld(0)+{s})\,t+{s}\,ld(0)+{s}))*0+1\,0)'[v]"
+            );
+            let mut child = Command::new(&a.ffmpeg)
+                .args(["-hide_banner", "-nostats", "-loglevel", "warning", "-filter_complex"])
+                .arg(&graph)
+                .args(["-map", "[v]"])
+                .args(encoder_args(a, l.kbps, OVERSAMPLE))
+                .arg("pipe:1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .context("starting ffmpeg")?;
+            let out = child.stdout.take().unwrap();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                if let Err(e) = read_layer(out, i as u8, h264, start, tx).await {
+                    eprintln!("layer {i} reader stopped: {e:#}");
+                }
+            });
+            let dead_tx = dead_tx.clone();
+            tokio::spawn(async move {
+                let s = child.wait().await;
+                let _ = dead_tx.send(format!("ffmpeg (layer {i}) exited: {s:?}")).await;
+            });
+        }
+        Ok(dead_rx)
+    }
+
+    async fn read_layer(
+        out: impl tokio::io::AsyncRead + Unpin,
+        layer: u8,
+        h264: bool,
+        start: Instant,
+        tx: mpsc::Sender<Msg>,
+    ) -> Result<()> {
+        let mut r = BufReader::with_capacity(1 << 20, out);
+        let ts = || start.elapsed().as_micros() as u64;
+        let send = |key: bool, data: Vec<u8>| {
+            // Never block the encoder: if the network lags, drop here (the sender then waits for a key).
+            let _ = tx.try_send(Msg::Video { layer, key, ts_us: ts(), data });
+        };
+        if h264 {
+            // shortcut: Annex B has no frame lengths, so an AU is emitted when the next AUD arrives
+            // (+1 frame latency); AV1/IVF has none of this.
+            let mut buf = Vec::new();
+            let mut chunk = vec![0u8; 1 << 20];
+            loop {
+                let n = r.read(&mut chunk).await?;
+                if n == 0 {
+                    bail!("eof");
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                for (au, key) in h264_split(&mut buf) {
+                    send(key, au);
+                }
+                if buf.len() > MAX_FRAME {
+                    bail!("h264 stream without AUDs");
+                }
+            }
+        }
+        let mut hdr = [0u8; 32];
+        r.read_exact(&mut hdr).await?;
+        if &hdr[..4] != b"DKIF" {
+            bail!("not an IVF stream");
+        }
+        loop {
+            let mut fh = [0u8; 12];
+            r.read_exact(&mut fh).await?;
+            let size = u32::from_le_bytes(fh[..4].try_into()?) as usize;
+            if size > MAX_FRAME {
+                bail!("frame too large: {size}");
+            }
+            let mut data = vec![0u8; size];
+            r.read_exact(&mut data).await?;
+            send(av1_is_key(&data), data);
+        }
+    }
+
+    #[derive(Clone)]
+    pub(crate) struct AudioDevice {
+        /// Windows endpoint id: stays the same across restarts.
+        pub(crate) id: String,
+        pub(crate) name: String,
+        /// Recording device (microphone, line in); otherwise playback, captured by loopback.
+        pub(crate) input: bool,
+    }
+
+    /// Playback devices first, then recording ones.
+    pub(crate) fn audio_devices() -> Vec<AudioDevice> {
+        // On a thread of its own: audio calls on the settings window's thread could process its
+        // messages while it is drawing, and freeze it.
+        std::thread::spawn(|| {
+            let host = cpal::default_host();
+            let describe = |d: cpal::Device, input| {
+                Some(AudioDevice { id: d.id().ok()?.to_string(), name: d.description().ok()?.name().to_string(), input })
+            };
+            let mut all: Vec<AudioDevice> = Vec::new();
+            if let Ok(out) = host.output_devices() {
+                all.extend(out.filter_map(|d| describe(d, false)));
+            }
+            if let Ok(inp) = host.input_devices() {
+                all.extend(inp.filter_map(|d| describe(d, true)));
+            }
+            all
+        })
+        .join()
+        .unwrap_or_default()
+    }
+
+    /// The device meant by `--audio-device`: its id, or its name (or a part only it has).
+    fn find_audio(mut all: Vec<AudioDevice>, query: &str) -> Result<AudioDevice> {
+        let names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
+        let Some(i) = all.iter().position(|d| d.id == query).or_else(|| find_title(&names, query)) else {
+            let list: String = all
+                .iter()
+                // The id also works: the way to pick between two devices with the same name.
+                .map(|d| format!("  [{}] {}  (id {})\n", if d.input { "recording" } else { "playback" }, d.name, d.id))
+                .collect();
+            bail!("audio device not found (unplugged, or the name matches several), available:\n{list}");
+        };
+        Ok(all.swap_remove(i))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn audio_device_by_id_or_name() {
+        let dev = |id: &str, name: &str, input| AudioDevice { id: id.into(), name: name.into(), input };
+        let all = vec![dev("a", "Speakers (USB)", false), dev("b", "Microphone (USB)", true)];
+        assert_eq!(find_audio(all.clone(), "b").unwrap().name, "Microphone (USB)");
+        assert_eq!(find_audio(all.clone(), "speakers").unwrap().id, "a");
+        assert!(find_audio(all.clone(), "usb").is_err(), "ambiguous");
+        assert!(find_audio(all, "gone").is_err());
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--no-audio", "--audio-device=a"]).is_err());
+    }
+
+    /// Plays `queue` on the default playback device until the returned stream is dropped.
+    fn listen(cfg: &cpal::SupportedStreamConfig, queue: Arc<std::sync::Mutex<VecDeque<u8>>>) -> Result<cpal::Stream> {
+        let out = cpal::default_host().default_output_device().context("no output device")?;
+        let stream = out.build_output_stream_raw(
+            cfg.config(),
+            cfg.sample_format(),
+            move |data: &mut cpal::Data, _: &_| hear_pop(&mut queue.lock().unwrap(), data.bytes_mut()),
+            |e| eprintln!("direct listening error: {e}"),
+            None,
+        )?;
+        stream.play()?;
+        let name = out.description().map(|d| d.name().to_string()).unwrap_or_default();
+        eprintln!("direct listening on '{name}'");
+        Ok(stream)
+    }
+
+    /// Needs real audio devices, plays only silence: `cargo test -- --ignored`.
+    #[cfg(test)]
+    #[test]
+    #[ignore]
+    fn playback_accepts_every_recording_format() {
+        for w in audio_devices().into_iter().filter(|d| d.input) {
+            let dev = cpal::default_host().device_by_id(&w.id.parse().unwrap()).unwrap();
+            let cfg = dev.default_input_config().unwrap();
+            println!("{}: {} Hz, {} ch", w.name, cfg.sample_rate(), cfg.channels());
+            let _stream = listen(&cfg, Default::default()).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// WASAPI capture -> ffmpeg (Opus) -> Ogg packets -> datagrams.
+    fn spawn_audio(
+        a: &Args,
+        wanted: Option<&AudioDevice>,
+        start: Instant,
+        tx: mpsc::Sender<Msg>,
+    ) -> Result<std::process::Child> {
+        let host = cpal::default_host();
+        let dev = match wanted {
+            Some(w) => host.device_by_id(&w.id.parse()?).context("the chosen audio device is gone")?,
+            None => host.default_output_device().context("no output device")?,
+        };
+        // cpal records a playback device by loopback.
+        let input = wanted.is_some_and(|w| w.input);
+        let cfg = if input { dev.default_input_config()? } else { dev.default_output_config()? };
+        let (tag, bytes) = match cfg.sample_format() {
+            cpal::SampleFormat::F32 => (3, 4),
+            cpal::SampleFormat::I16 => (1, 2),
+            cpal::SampleFormat::I32 => (1, 4),
+            other => bail!("unsupported mix format {other:?}"),
+        };
+        let (rate, ch) = (cfg.sample_rate(), cfg.channels());
+        let name = dev.description().map(|d| d.name().to_string()).unwrap_or_default();
+        let kind = if input { "recording" } else { "playback" };
+        eprintln!("audio: {kind} device '{name}', {rate} Hz, {ch} ch");
+        // Playing back what a playback device plays would feed it to itself.
+        let hear = a.hear && input;
+        if a.hear && !input {
+            eprintln!("direct listening needs a recording device (e.g. the capture card's input)");
+        }
+        let kbps = a.audio_kbps;
+        let mut child = std::process::Command::new(&a.ffmpeg)
+            // One 10 ms block per read, so every Opus packet leaves as soon as its sound exists.
+            .args(["-hide_banner", "-loglevel", "error", "-f", "wav", "-ignore_length", "1"])
+            .args(["-max_size", &(rate / 100 * u32::from(ch) * u32::from(bytes)).to_string()])
+            .args(["-i", "pipe:0", "-ac", "2", "-ar", "48000"])
+            .args(["-c:a", "libopus", "-b:a", &format!("{kbps}k"), "-application", "lowdelay"])
+            .args(["-frame_duration", "10", "-f", "ogg", "-page_duration", "10000", "-flush_packets", "1", "pipe:1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("starting ffmpeg (audio)")?;
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        stdin.write_all(&wav_header(tag, rate, ch, bytes)).context("starting ffmpeg (audio)")?;
+
+        let (pcm_tx, pcm_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+        std::thread::spawn(move || {
+            for buf in pcm_rx {
+                if stdin.write_all(&buf).is_err() {
+                    break;
+                }
+            }
+        });
+        // cpal streams are !Send: keep it alive on its own thread.
+        let (ok_tx, ok_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let queue = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+            let block = usize::from(ch) * bytes as usize;
+            let cap = rate as usize / 10 * block; // 100 ms
+            // Same format as the capture: Windows converts it for the playback device.
+            let _speaker = hear.then(|| listen(&cfg, queue.clone())).and_then(|s| {
+                s.map_err(|e| eprintln!("direct listening unavailable: {e:#}")).ok()
+            });
+            let stream = dev.build_input_stream_raw(
+                cfg.config(),
+                cfg.sample_format(),
+                move |data: &cpal::Data, _: &_| {
+                    // Already little endian, in the format ffmpeg was told.
+                    let _ = pcm_tx.try_send(data.bytes().to_vec());
+                    if hear {
+                        hear_push(&mut queue.lock().unwrap(), data.bytes(), cap, block);
+                    }
+                },
+                |e| eprintln!("audio capture error: {e}"),
+                None,
+            );
+            match stream.and_then(|s| s.play().map(|_| s).map_err(Into::into)) {
+                Ok(s) => {
+                    let _ = ok_tx.send(Ok(()));
+                    loop {
+                        std::thread::park();
+                        let _ = &s;
+                    }
+                }
+                Err(e) => {
+                    let _ = ok_tx.send(Err(anyhow::anyhow!("audio capture: {e}")));
+                }
+            }
+        });
+        ok_rx.recv()??;
+
+        std::thread::spawn(move || {
+            let mut seq = 0u32;
+            let mut prev: Vec<u8> = Vec::new();
+            let _ = ogg_packets(stdout, |pkt| {
+                if pkt.starts_with(b"OpusHead") || pkt.starts_with(b"OpusTags") {
+                    return;
+                }
+                let h = Header { kind: KIND_AUDIO, layer: 0, key: true, seq, ts_us: start.elapsed().as_micros() as u64 };
+                let mut d = Vec::with_capacity(18 + pkt.len() + prev.len());
+                h.write(&mut d);
+                d.extend_from_slice(&(pkt.len() as u16).to_be_bytes());
+                d.extend_from_slice(&pkt);
+                d.extend_from_slice(&prev); // redundancy: previous packet rides along
+                let _ = tx.blocking_send(Msg::Audio(d.into()));
+                prev = pkt;
+                seq = seq.wrapping_add(1);
+            });
+        });
+        Ok(child)
+    }
+
+    fn transport() -> quinn::TransportConfig {
+        let mut t = quinn::TransportConfig::default();
+        t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+        t.send_fairness(false);
+        t.keep_alive_interval(Some(Duration::from_secs(2)));
+        t.max_idle_timeout(Some(Duration::from_secs(15).try_into().unwrap()));
+        t
+    }
+
+    async fn connect(a: &Args) -> Result<Connection> {
+        let builder = ClientConfig::builder().with_bind_default();
+        let mut cfg = match &a.cert_hash {
+            Some(h) => builder.with_server_certificate_hashes([h.parse::<Sha256Digest>()?]).build(),
+            None => builder.with_native_certs().build(),
+        };
+        cfg.quic_config_mut().transport_config(Arc::new(transport()));
+        let url = format!("{}/pub/{}?token={}", a.server.trim_end_matches('/'), a.room, a.token);
+        Ok(Endpoint::client(cfg)?.connect(url).await?)
+    }
+
+    /// Per-layer uplink: same idea as the relay, if the streamer's own upload
+    /// cannot keep up, stale frames of that layer are reset and it restarts at a keyframe.
+    struct LayerTx {
+        inflight: VecDeque<(Instant, JoinHandle<()>)>,
+        gen_tx: watch::Sender<u64>,
+        need_key: bool,
+        seq: u32,
+    }
+
+    impl LayerTx {
+        fn new() -> Self {
+            LayerTx { inflight: VecDeque::new(), gen_tx: watch::channel(0).0, need_key: true, seq: 0 }
+        }
+
+        fn send(&mut self, conn: &Connection, layer: u8, key: bool, ts_us: u64, data: Vec<u8>) {
+            while self.inflight.front().is_some_and(|(_, h)| h.is_finished()) {
+                self.inflight.pop_front();
+            }
+            let limit = conn.rtt() * 3 / 2 + Duration::from_millis(300);
+            if self.inflight.front().is_some_and(|(t, _)| t.elapsed() > limit) {
+                self.gen_tx.send_modify(|g| *g += 1);
+                self.inflight.clear();
+                self.need_key = true;
+            }
+            let seq = self.seq;
+            self.seq = self.seq.wrapping_add(1);
+            if self.need_key && !key {
+                return;
+            }
+            self.need_key = false;
+            let mut buf = Vec::with_capacity(16 + data.len());
+            Header { kind: KIND_VIDEO, layer, key, seq, ts_us }.write(&mut buf);
+            buf.extend_from_slice(&data);
+            let conn = conn.clone();
+            let mut gen_rx = self.gen_tx.subscribe();
+            let gen_now = *gen_rx.borrow();
+            let h = tokio::spawn(async move {
+                let Ok(opening) = conn.open_uni().await else { return };
+                let Ok(mut s) = opening.await else { return };
+                // Smaller layers first: on a weak uplink the low layers must survive.
+                s.set_priority(layer as i32);
+                let cancelled = tokio::select! {
+                    _ = async {
+                        if s.write_all(&buf).await.is_ok() && s.finish().await.is_ok() {
+                            let _ = s.quic_stream_mut().stopped().await;
+                        }
+                    } => false,
+                    _ = gen_rx.wait_for(|g| *g != gen_now) => true,
+                };
+                if cancelled {
+                    let _ = s.reset(VarInt::from_u32(0));
+                }
+            });
+            self.inflight.push_back((Instant::now(), h));
+        }
+    }
+
+    async fn network(a: &Args, hello: PubHello, mut rx: mpsc::Receiver<Msg>) -> Result<()> {
+        loop {
+            let conn = match connect(a).await {
+                Ok(c) => c,
+                Err(e) => {
+                    // TLS errors quote the host name, which is not to be shown.
+                    let host = a.server.trim_start_matches("https://").trim_end_matches('/');
+                    let host = host.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map_or(host, |(h, _)| h);
+                    let e = format!("{e:#}").replace(host, "server");
+                    eprintln!("connect failed: {e}; retrying in 2 s");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+            };
+            let access = if hello.password.is_some() { "passcode" } else { "open" };
+            eprintln!("connected, room '{}' ({access})", a.room);
+            let r = async {
+                let (mut ctl, _) = conn.open_bi().await?.await?;
+                ctl.write_all(&frame_json(&hello)).await?;
+                while rx.try_recv().is_ok() {} // drop what piled up while offline
+                let mut tx: Vec<LayerTx> = hello.init.layers.iter().map(|_| LayerTx::new()).collect();
+                loop {
+                    tokio::select! {
+                        m = rx.recv() => match m {
+                            Some(Msg::Video { layer, key, ts_us, data }) => {
+                                if let Some(t) = tx.get_mut(layer as usize) {
+                                    t.send(&conn, layer, key, ts_us, data);
+                                }
+                            }
+                            Some(Msg::Audio(d)) => { let _ = conn.send_datagram(d); }
+                            None => bail!("capture stopped"),
+                        },
+                        e = conn.closed() => bail!("connection closed: {e}"),
+                    }
+                }
+                #[allow(unreachable_code)]
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            if let Err(e) = r {
+                eprintln!("{e:#}; reconnecting");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+}

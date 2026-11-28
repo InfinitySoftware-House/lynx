@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lynx</title>
+<style>
+  /* Same palette as the streamer window. Green only ever means "on air". */
+  :root { color-scheme: dark; --bg:#0c0c0e; --surface:#17171a; --field:#1f1f23; --line:#27272c; --hover:#33333a; --text:#ededef; --dim:#909099; --live:#5ed38c; --error:#ff8f85; --ease:cubic-bezier(.2,.7,.2,1); }
+  * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  input, select, button { font:inherit; color:inherit; background:var(--field); border:1px solid var(--line); border-radius:8px; padding:0 12px; height:40px; transition:background-color .12s var(--ease), border-color .12s var(--ease), transform .12s var(--ease); }
+  input:hover, select:hover, button:hover { border-color:var(--hover); }
+  input:focus-visible, select:focus-visible, button:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
+  button, select { cursor:pointer; }
+  button:active { transform:scale(.98); }
+  input::placeholder { color:#7a7a83; }
+  .i { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+  .dot { width:8px; height:8px; flex:none; border-radius:50%; background:var(--live); }
+
+  #join { min-height:100%; max-width:1152px; margin:0 auto; display:grid; grid-template-columns:minmax(0, 1fr) 320px; grid-template-areas:"head head" "rooms form"; grid-template-rows:auto 1fr; align-items:start; gap:32px 24px; padding:32px 24px; animation:enter .24s var(--ease); }
+  @keyframes enter { from { opacity:0; transform:translateY(8px); } }
+  #join header { grid-area:head; }
+  #rooms { grid-area:rooms; }
+  #f { grid-area:form; }
+  @media (max-width: 800px) { #join { grid-template-columns:minmax(0, 1fr); grid-template-areas:"head" "rooms" "form"; grid-template-rows:none; align-content:start; gap:24px; padding:24px 16px; } }
+  h1 { margin:0; font-size:28px; font-weight:600; letter-spacing:-0.02em; line-height:1.2; }
+  .sub { margin:4px 0 0; color:var(--dim); }
+  #f { display:grid; gap:16px; padding:20px; background:var(--surface); border:1px solid var(--line); border-radius:12px; }
+  .field { display:grid; gap:8px; }
+  .field label { font-size:12px; color:var(--dim); }
+  .field input { width:100%; }
+  button.primary { display:flex; justify-content:center; align-items:center; gap:8px; height:44px; background:var(--text); color:var(--bg); border-color:var(--text); font-weight:600; }
+  button.primary:hover { background:#fff; border-color:#fff; }
+  #err { color:var(--error); margin:0; }
+  #err:empty { display:none; }
+  h2 { margin:0 0 12px; font-size:13px; font-weight:600; color:var(--dim); }
+  #list { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap:16px; }
+  #list button { width:100%; height:auto; padding:0; display:block; overflow:hidden; text-align:left; background:var(--surface); border-radius:12px; }
+  #list button:hover { background:var(--field); }
+  .thumb { position:relative; display:grid; place-items:center; aspect-ratio:16/9; overflow:hidden; background:#000; color:var(--dim); }
+  .thumb canvas { position:absolute; inset:0; }
+  .thumb:not(.ready) canvas { visibility:hidden; }
+  .thumb.ready > .i { display:none; }
+  .thumb > .i { width:28px; height:28px; }
+  /* A locked room's picture never reaches this page: the blurred shapes only stand in for it. */
+  .thumb .veil { position:absolute; inset:-24px; filter:blur(24px); background:linear-gradient(115deg, #17171a 20%, #3a3a42 42%, #1f1f23 58%, #33333a 76%, #17171a); }
+  .thumb.locked > .i { position:relative; color:var(--text); }
+  .about { display:flex; align-items:center; gap:8px; padding:12px 16px; }
+  .about .name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+  .about .meta { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; }
+  .about .i { width:16px; height:16px; color:var(--dim); }
+  #empty { margin:0; padding:48px 16px; border:1px dashed var(--line); border-radius:12px; color:var(--dim); text-align:center; }
+
+  #stage { position:fixed; inset:0; display:none; background:#000; }
+  #stage.on { display:block; }
+  canvas { width:100%; height:100%; object-fit:contain; display:block; }
+  #msg { position:absolute; inset:0; display:grid; place-items:center; padding:24px; text-align:center; color:var(--dim); pointer-events:none; }
+  .float { position:absolute; background:#17171ae6; border:1px solid #ededef14; border-radius:12px; backdrop-filter:blur(16px); transition:opacity .2s var(--ease); }
+  #info { top:max(16px, env(safe-area-inset-top)); left:16px; max-width:calc(100% - 32px); padding:8px 16px; }
+  .title { display:flex; align-items:center; gap:8px; }
+  .title strong { font-weight:600; overflow-wrap:anywhere; }
+  #stage:not(.live) .dot { background:var(--dim); }
+  #stats { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; }
+  #stats:empty { display:none; }
+  #bar { bottom:max(20px, env(safe-area-inset-bottom)); left:50%; translate:-50% 0; width:max-content; max-width:calc(100% - 24px); display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:4px; padding:4px; }
+  #bar button, #bar select { height:40px; background:transparent; border-color:transparent; }
+  #bar button { width:40px; display:grid; place-items:center; padding:0; }
+  #bar select { padding:0 8px; }
+  #bar button:hover, #bar select:hover { background:var(--hover); }
+  #bar .group { display:flex; align-items:center; gap:4px; padding-left:8px; color:var(--dim); }
+  #bar .group select { color:var(--text); }
+  #bar option { background:var(--surface); }
+  #bar .sep { width:1px; height:20px; margin:0 4px; background:var(--line); }
+  #stage.idle { cursor:none; }
+  /* Only keyboard focus keeps the controls up: a mouse click also focuses, and would pin them. */
+  #stage.idle .float:not(:has(:focus-visible)) { opacity:0; pointer-events:none; }
+  /* Separate rule: browsers without :open drop just this one. */
+  #stage.idle #bar:has(select:open) { opacity:1; pointer-events:auto; }
+  input[type=range] { height:24px; padding:0; margin:0 8px 0 4px; width:88px; accent-color:var(--text); background:transparent; border:0; }
+  @media (max-width: 480px) { input[type=range] { width:56px; } #bar select { max-width:104px; } #bar .sep { display:none; } }
+  @media (prefers-reduced-motion: reduce) { * { transition:none !important; animation:none !important; } }
+</style>
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-leave" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
+  <symbol id="i-quality" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3"/></symbol>
+  <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></symbol>
+</svg>
+<main id="join">
+  <header>
+    <h1>Lynx</h1>
+    <p class="sub">Scegli uno stream in diretta o entra con il nome della stanza</p>
+  </header>
+  <section id="rooms" aria-labelledby="rooms-title">
+    <h2 id="rooms-title">Esplora gli stream</h2>
+    <ul id="list"></ul>
+    <p id="empty" hidden>Nessuna stanza pubblica in diretta</p>
+  </section>
+  <form id="f">
+    <div class="field">
+      <label for="room">Stanza</label>
+      <input id="room" required pattern="[A-Za-z0-9_\-]{1,64}" title="Lettere, numeri, - e _ (massimo 64)" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="es. gta6">
+    </div>
+    <div class="field">
+      <label for="pass">Passcode</label>
+      <input id="pass" type="password" maxlength="128" autocomplete="off" placeholder="Solo se richiesto">
+    </div>
+    <button class="primary"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Guarda</button>
+    <p id="err" role="alert"></p>
+  </form>
+</main>
+<div id="stage">
+  <canvas id="c"></canvas>
+  <div id="msg" role="status">Connessione…</div>
+  <div id="info" class="float">
+    <div class="title"><span class="dot" aria-hidden="true"></span><strong id="title"></strong></div>
+    <div id="stats"></div>
+  </div>
+  <div id="bar" class="float">
+    <button id="leave" aria-label="Esci" title="Esci"><svg class="i" aria-hidden="true"><use href="#i-leave"/></svg></button>
+    <span class="sep" aria-hidden="true"></span>
+    <div class="group" title="Volume">
+      <svg class="i" aria-hidden="true"><use href="#i-volume"/></svg>
+      <input id="vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+    </div>
+    <div class="group" title="Qualità">
+      <svg class="i" aria-hidden="true"><use href="#i-quality"/></svg>
+      <select id="layer" aria-label="Qualità"><option value="">Auto</option></select>
+    </div>
+    <span class="sep" aria-hidden="true"></span>
+    <button id="fs" aria-label="Schermo intero" title="Schermo intero"><svg class="i" aria-hidden="true"><use href="#i-expand"/></svg></button>
+  </div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const enc = new TextEncoder(), utf8 = new TextDecoder();
+const roomIn = $('#room'), passIn = $('#pass');
+roomIn.value = new URLSearchParams(location.search).get('room') || '';
+
+let wt = null, init = null, ctlWriter = null;
+let session = 0; // bumped on join and leave, so an abandoned connect loop stops
+let vdec = null, curLayer = -1, needKey = true, expect = 0, pending = new Map(), shown = [], lastShow = 0;
+let actx = null, gain = null, adec = null, aNext = 0, aExpect = -1;
+const st = { bytes: 0, frames: 0, resets: 0 };
+
+// Anti-stutter buffer, set by the streamer: each frame is held until `delay` ms after the moment
+// it would have arrived on the fastest recent delivery, so a late frame is still on time.
+let delay = 0, vq = [], fast = [Infinity, Infinity], fastAt = 0; // fast: min(arrival - ts), this and last 5 s
+
+function flushBuffer() { vq = []; fast = [Infinity, Infinity]; }
+
+function bufferVideo(h, data) {
+  if (!delay) return onVideo(h, data);
+  const now = performance.now();
+  if (now - fastAt > 5000) { fast = [Infinity, fast[0]]; fastAt = now; }
+  fast[0] = Math.min(fast[0], now - h.ts / 1000);
+  // A keyframe of another layer replaces whatever of the old one was queued from that instant on.
+  if (h.key) vq = vq.filter(f => f.h.layer === h.layer || f.h.ts < h.ts - 50000);
+  let i = vq.length;
+  while (i && vq[i - 1].h.ts > h.ts) i--;
+  vq.splice(i, 0, { h, data });
+  pump();
+}
+
+/** Hands the decoder every queued frame whose time has come. */
+function pump() {
+  const due = performance.now() - delay - Math.min(...fast);
+  while (vq.length && vq[0].h.ts / 1000 <= due) { const f = vq.shift(); onVideo(f.h, f.data); }
+}
+setInterval(pump, 200); // the draw loop, which also pumps, stops in background tabs
+
+$('#f').onsubmit = e => {
+  e.preventDefault();
+  if (!('WebTransport' in window) || !('VideoDecoder' in window)) {
+    $('#err').textContent = 'Serve un browser con WebTransport e WebCodecs (Chrome o Edge aggiornati).';
+    return;
+  }
+  // AudioContext needs this user gesture.
+  actx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  gain = actx.createGain(); gain.gain.value = +$('#vol').value; gain.connect(actx.destination);
+  history.replaceState(null, '', '?room=' + encodeURIComponent(roomIn.value)); // never the passcode
+  $('#err').textContent = '';
+  $('#title').textContent = roomIn.value;
+  $('#join').hidden = true;
+  $('#stage').classList.add('on');
+  st.resets = 0;
+  wake();
+  connect(++session);
+};
+
+/** Back to the join screen, optionally explaining why. */
+function leave(error) {
+  session++;
+  if (wt) try { wt.close(); } catch {}
+  wt = null; ctlWriter = null; init = null;
+  flushBuffer(); resetVideo(); ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (adec && adec.state !== 'closed') adec.close();
+  if (actx) actx.close();
+  actx = gain = adec = null; aNext = 0; aExpect = -1;
+  $('#layer').length = 1; $('#layer').value = '';
+  $('#stats').textContent = '';
+  if (document.fullscreenElement) document.exitFullscreen();
+  $('#stage').classList.remove('on');
+  $('#join').hidden = false;
+  $('#err').textContent = error || '';
+  loadRooms();
+}
+$('#leave').onclick = () => { leave(); roomIn.focus(); };
+
+function msg(t) {
+  $('#msg').textContent = t || '';
+  $('#stage').classList.toggle('live', !t); // no message = pictures are arriving
+}
+
+function openRoom(cfg, room) {
+  const opts = { congestionControl: 'low-latency' };
+  if (cfg.certHash) opts.serverCertificateHashes = [{ algorithm: 'sha-256',
+    value: new Uint8Array(cfg.certHash.split(':').map(h => parseInt(h, 16))) }];
+  return new WebTransport(`https://${location.hostname}:${cfg.port}/watch/${room}`, opts);
+}
+
+async function connect(id) {
+  msg('Connessione…');
+  while (id === session) {
+    try {
+      const cfg = await (await fetch('/config')).json();
+      if (id !== session) return;
+      const t = wt = openRoom(cfg, roomIn.value);
+      await t.ready;
+      if (id !== session) return;
+      // The readers reject when the connection drops; `closed` below handles that.
+      for (const p of [readControl(t), readStreams(t), readDatagrams(t)]) p.catch(e => console.debug(e));
+      await t.closed;
+    } catch (e) { console.warn(e); }
+    if (id !== session) return;
+    flushBuffer(); resetVideo(); init = null; ctlWriter = null; aExpect = -1;
+    msg('Disconnesso, riprovo…');
+    await new Promise(r => setTimeout(r, 2000));
+  }
+}
+
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg'), use = document.createElementNS(ns, 'use');
+  svg.setAttribute('class', 'i'); svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', '#i-' + name); svg.append(use);
+  return svg;
+}
+
+// Previews: for each open room, join for a moment as a viewer, decode one keyframe of the
+// smallest layer, leave. Locked rooms are never contacted.
+const cards = new Map(); // name -> { li, button, thumb, canvas, count, locked, shotAt }
+const SHOT_EVERY = 30000;
+
+function makeCard(r) {
+  const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
+  const li = el('li'), button = el('button'), thumb = el('span', 'thumb'), about = el('span', 'about');
+  const canvas = el('canvas'), name = el('span', 'name'), meta = el('span', 'meta'), count = el('span'), dot = el('span', 'dot');
+  canvas.width = 480; canvas.height = 270;
+  dot.setAttribute('aria-hidden', 'true');
+  name.textContent = r.name;
+  meta.append(icon('eye'), count);
+  if (r.locked) { thumb.classList.add('locked'); thumb.append(el('span', 'veil'), icon('lock')); }
+  else thumb.append(canvas, icon('screen'));
+  about.append(dot, name, ...(r.locked ? [icon('lock')] : []), meta);
+  button.type = 'button'; button.append(thumb, about);
+  button.onclick = () => {
+    if (roomIn.value !== r.name) passIn.value = '';
+    roomIn.value = r.name;
+    if (r.locked && !passIn.value) passIn.focus(); else $('#f').requestSubmit();
+  };
+  li.append(button);
+  return { li, button, thumb, canvas, count, locked: r.locked, shotAt: -Infinity };
+}
+
+function renderRooms(rooms) {
+  for (const [name, c] of cards)
+    if (!rooms.some(r => r.name === name && r.locked === c.locked)) { c.li.remove(); cards.delete(name); }
+  rooms.forEach((r, i) => {
+    let c = cards.get(r.name);
+    if (!c) cards.set(r.name, c = makeCard(r));
+    // Moved only when out of place: moving a focused card would drop keyboard focus.
+    if ($('#list').children[i] !== c.li) $('#list').insertBefore(c.li, $('#list').children[i] || null);
+    c.count.textContent = r.viewers;
+    const about = [r.locked && 'con passcode', `${r.viewers} spettator${r.viewers === 1 ? 'e' : 'i'}`].filter(Boolean).join(', ');
+    c.button.title = about; c.button.setAttribute('aria-label', `${r.name}, ${about}`);
+  });
+  $('#empty').hidden = !!rooms.length;
+}
+
+/** Draws the room's current picture on `canvas`; rejects if none arrives in time. */
+async function snapshot(name, canvas) {
+  const t = openRoom(await (await fetch('/config')).json(), name);
+  t.closed.catch(() => {});
+  let dec, timer;
+  const work = async () => {
+    await t.ready;
+    const { value: bidi } = await t.incomingBidirectionalStreams.getReader().read();
+    const w = bidi.writable.getWriter();
+    sendJson(w, { password: '' });
+    const rd = bidi.readable.getReader();
+    let buf = new Uint8Array(0);
+    while (buf.length < 4 || buf.length < 4 + new DataView(buf.buffer, buf.byteOffset).getUint32(0)) {
+      const { value, done } = await rd.read();
+      if (done) throw new Error('closed');
+      buf = concat(buf, value);
+    }
+    const info = JSON.parse(utf8.decode(buf.subarray(4, 4 + new DataView(buf.buffer, buf.byteOffset).getUint32(0))));
+    if (!info || !info.layers) throw new Error('no picture');
+    const small = info.layers.length - 1;
+    sendJson(w, { layer: small });
+    const streams = t.incomingUnidirectionalStreams.getReader();
+    for (;;) {
+      const { value, done } = await streams.read();
+      if (done) throw new Error('closed');
+      let b;
+      try { b = new Uint8Array(await new Response(value).arrayBuffer()); } catch { continue; } // reset by the relay
+      if (b.length <= 16 || b[0] !== 1) continue;
+      const h = header(b);
+      if (!h.key || h.layer !== small) continue;
+      const L = info.layers[small];
+      let drawn = false;
+      dec = new VideoDecoder({
+        output: f => {
+          canvas.height = Math.round(canvas.width * f.displayHeight / f.displayWidth); // keeps the shape
+          canvas.getContext('2d').drawImage(f, 0, 0, canvas.width, canvas.height); f.close(); drawn = true;
+        },
+        error: e => console.debug('preview', e),
+      });
+      dec.configure({ codec: L.codec, codedWidth: L.width, codedHeight: L.height, optimizeForLatency: true });
+      dec.decode(new EncodedVideoChunk({ type: 'key', timestamp: h.ts, data: b.subarray(16) }));
+      await dec.flush();
+      if (!drawn) throw new Error('no picture');
+      return;
+    }
+  };
+  try {
+    await Promise.race([work(), new Promise((_, no) => { timer = setTimeout(() => no(new Error('timeout')), 6000); })]);
+  } finally {
+    clearTimeout(timer);
+    if (dec && dec.state !== 'closed') dec.close();
+    try { t.close(); } catch {}
+  }
+}
+
+let loading = false;
+/** Refreshes the list, then the previews that are due, one at a time. */
+async function loadRooms() {
+  const away = () => $('#join').hidden || document.hidden;
+  if (loading || away()) return;
+  loading = true;
+  try {
+    let rooms = [];
+    try { rooms = await (await fetch('/rooms')).json(); } catch {}
+    renderRooms(rooms);
+    if (!('WebTransport' in window) || !('VideoDecoder' in window)) return;
+    for (const [name, c] of cards) {
+      if (away()) return;
+      if (c.locked || performance.now() - c.shotAt < SHOT_EVERY) continue;
+      c.shotAt = performance.now();
+      try { await snapshot(name, c.canvas); c.thumb.classList.add('ready'); }
+      catch (e) { console.debug('preview', name, e); }
+    }
+  } finally { loading = false; }
+}
+loadRooms();
+setInterval(loadRooms, 3000);
+
+function concat(a, b) { const o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; }
+
+/** Control message: `[u32 BE len][json]`. */
+function sendJson(w, v) {
+  const body = enc.encode(JSON.stringify(v));
+  const f = new Uint8Array(4 + body.length);
+  new DataView(f.buffer).setUint32(0, body.length); f.set(body, 4);
+  w.write(f).catch(() => {});
+}
+
+async function readControl(t) {
+  const { value: bidi } = await t.incomingBidirectionalStreams.getReader().read();
+  if (t !== wt) return;
+  const w = bidi.writable.getWriter();
+  sendJson(w, { password: passIn.value }); // must be the first message
+  ctlWriter = w;
+  sendPref();
+  const rd = bidi.readable.getReader();
+  let buf = new Uint8Array(0);
+  for (;;) {
+    const { value, done } = await rd.read();
+    if (done || t !== wt) return;
+    buf = concat(buf, value);
+    while (buf.length >= 4) {
+      const len = new DataView(buf.buffer, buf.byteOffset).getUint32(0);
+      if (buf.length < 4 + len) break;
+      const m = JSON.parse(utf8.decode(buf.subarray(4, 4 + len)));
+      if (m && m.denied) {
+        leave(passIn.value ? 'Passcode errato.' : 'Questa stanza richiede un passcode.');
+        passIn.focus(); passIn.select();
+        return;
+      }
+      onInit(m);
+      buf = buf.slice(4 + len);
+    }
+  }
+}
+
+function onInit(i) {
+  init = i; flushBuffer(); resetVideo(); aExpect = -1; aNext = 0;
+  delay = Math.min(1000, (i && i.buffer_ms) || 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const sel = $('#layer'), keep = sel.value;
+  sel.length = 1;
+  for (const [n, l] of (i ? i.layers : []).entries())
+    sel.add(new Option(`${l.height}p · ${(l.kbps / 1000).toFixed(1)} Mbps`, n));
+  sel.value = keep && sel.options[+keep + 1] ? keep : '';
+  msg(i ? 'In attesa del primo fotogramma…' : 'In attesa dello streamer…');
+}
+
+function sendPref() {
+  if (!ctlWriter) return;
+  const v = $('#layer').value;
+  sendJson(ctlWriter, { layer: v === '' ? null : +v });
+}
+$('#layer').onchange = sendPref;
+$('#vol').oninput = e => { if (gain) gain.gain.value = +e.target.value; };
+
+function header(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  return { kind: b[0], layer: b[1], key: (b[2] & 1) === 1, seq: dv.getUint32(4), ts: Number(dv.getBigUint64(8)) };
+}
+
+async function readStreams(t) {
+  const r = t.incomingUnidirectionalStreams.getReader();
+  for (;;) {
+    const { value, done } = await r.read();
+    if (done) return;
+    // One stream per frame; streams the relay resets (stale frames) just reject.
+    new Response(value).arrayBuffer().then(ab => {
+      if (t !== wt) return;
+      const b = new Uint8Array(ab);
+      st.bytes += b.length;
+      if (b.length > 16 && b[0] === 1) bufferVideo(header(b), b.subarray(16));
+    }, () => {});
+  }
+}
+
+function resetVideo() {
+  if (vdec && vdec.state !== 'closed') vdec.close();
+  shown.forEach(f => f.close()); shown = [];
+  vdec = null; curLayer = -1; needKey = true; pending.clear();
+}
+
+function configure(layer) {
+  resetVideo();
+  const L = init.layers[layer];
+  vdec = new VideoDecoder({
+    output: f => {
+      // Release frames here, not in the draw loop: a held frame starves the hardware
+      // decoder's pool, and rAF can be throttled (background tab, hidden window).
+      shown.push(f); st.frames++;
+      while (shown.length > 2) shown.shift().close();
+    },
+    error: e => { console.warn('decoder', e); curLayer = -1; needKey = true; },
+  });
+  vdec.configure({ codec: L.codec, codedWidth: L.width, codedHeight: L.height, optimizeForLatency: true });
+  curLayer = layer;
+}
+
+function onVideo(h, data) {
+  if (!init || !init.layers[h.layer]) return;
+  if (h.layer !== curLayer || needKey) {
+    if (!h.key) return;
+    if (h.layer !== curLayer || !vdec || vdec.state === 'closed') configure(h.layer);
+    needKey = false; pending.clear(); expect = h.seq;
+  }
+  if (h.seq < expect) return;
+  if (h.key && h.seq > expect) {           // relay skipped ahead: jump to this keyframe
+    for (const s of pending.keys()) if (s < h.seq) pending.delete(s);
+    expect = h.seq; st.resets++;
+  }
+  if (vdec.decodeQueueSize > 90) {        // decoder can't keep up (a joining GOP burst is fine): resync at next key
+    curLayer = -1; needKey = true; st.resets++;
+    return;
+  }
+  pending.set(h.seq, { h, data });
+  while (pending.has(expect)) {
+    const f = pending.get(expect); pending.delete(expect); expect++;
+    try {
+      vdec.decode(new EncodedVideoChunk({ type: f.h.key ? 'key' : 'delta', timestamp: f.h.ts, data: f.data }));
+    } catch (e) { console.warn(e); needKey = true; return; }
+  }
+  if (pending.size > 120) { pending.clear(); needKey = true; }
+}
+
+const canvas = $('#c'), ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+(function draw(now) {
+  pump();
+  // One frame per display refresh: a burst of two frames is shown on consecutive
+  // refreshes instead of dropping one; the queue is capped so latency cannot grow.
+  const L = init && init.layers[curLayer];
+  const interval = 1000 / ((L && L.fps) || 60);
+  if (shown.length && (now - lastShow >= interval * 0.75 || shown.length > 2)) {
+    const f = shown.shift();
+    if (canvas.width !== f.displayWidth || canvas.height !== f.displayHeight) {
+      canvas.width = f.displayWidth; canvas.height = f.displayHeight;
+    }
+    ctx.drawImage(f, 0, 0);
+    f.close();
+    lastShow = now;
+    if ($('#msg').textContent) msg('');
+  }
+  requestAnimationFrame(draw);
+})(0);
+
+async function readDatagrams(t) {
+  const r = t.datagrams.readable.getReader();
+  for (;;) {
+    const { value, done } = await r.read();
+    if (done || t !== wt) return;
+    if (value.length > 18 && value[0] === 2) onAudio(value);
+  }
+}
+
+function makeAdec() {
+  adec = new AudioDecoder({
+    output: ad => {
+      if (!actx) { ad.close(); return; }
+      const buf = actx.createBuffer(ad.numberOfChannels, ad.numberOfFrames, ad.sampleRate);
+      for (let c = 0; c < ad.numberOfChannels; c++) buf.copyToChannel(copyPlane(ad, c), c);
+      ad.close();
+      const now = actx.currentTime;
+      const lead = 0.05 + delay / 1000; // same extra delay as the video, to stay in sync
+      if (aNext < now + 0.01 || aNext > now + lead + 0.2) aNext = now + lead; // underrun or drift: re-anchor
+      const src = actx.createBufferSource(); src.buffer = buf; src.connect(gain); src.start(aNext);
+      aNext += buf.duration;
+    },
+    error: e => { console.warn('audio', e); adec = null; },
+  });
+  adec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+}
+function copyPlane(ad, c) {
+  const out = new Float32Array(ad.numberOfFrames);
+  ad.copyTo(out, { planeIndex: c, format: 'f32-planar' });
+  return out;
+}
+
+function onAudio(b) {
+  const h = header(b), dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const len = dv.getUint16(16), cur = b.subarray(18, 18 + len), prev = b.subarray(18 + len);
+  if (aExpect >= 0 && h.seq < aExpect && aExpect - h.seq < 1000) return;
+  if (!adec || adec.state === 'closed') makeAdec();
+  if (h.seq === aExpect + 1 && prev.length)  // exactly one packet lost: recover it from redundancy
+    adec.decode(new EncodedAudioChunk({ type: 'key', timestamp: h.ts - 10000, data: prev }));
+  adec.decode(new EncodedAudioChunk({ type: 'key', timestamp: h.ts, data: cur }));
+  aExpect = h.seq + 1;
+}
+
+setInterval(async () => {
+  let rtt = '';
+  try { const s = await wt.getStats(); if (s.smoothedRtt != null) rtt = ` · rtt ${Math.round(s.smoothedRtt)} ms`; } catch {}
+  const L = init && init.layers[curLayer];
+  $('#stats').textContent = L
+    ? `${L.width}×${L.height} · ${st.frames} fps · ${(st.bytes * 8 / 1e6).toFixed(1)} Mbps${rtt}${delay ? ` · buffer ${delay} ms` : ''} · salti ${st.resets}`
+    : '';
+  st.bytes = 0; st.frames = 0;
+}, 1000);
+
+$('#fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('#stage').requestFullscreen();
+canvas.ondblclick = () => $('#fs').click();
+document.onfullscreenchange = () => { // also fires when the user leaves with Esc
+  const on = !!document.fullscreenElement, label = on ? 'Esci da schermo intero' : 'Schermo intero';
+  $('#fs use').setAttribute('href', on ? '#i-shrink' : '#i-expand');
+  $('#fs').title = label; $('#fs').setAttribute('aria-label', label);
+};
+
+let idleT;
+function wake() {
+  $('#stage').classList.remove('idle'); clearTimeout(idleT);
+  idleT = setTimeout(() => $('#stage').classList.add('idle'), 2500);
+}
+for (const ev of ['pointermove', 'pointerdown']) $('#stage').addEventListener(ev, wake);
+addEventListener('keydown', wake);
+</script>
+</body>
+</html>
