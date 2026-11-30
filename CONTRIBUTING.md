@@ -13,6 +13,7 @@ first. Ideas to start from are in [TODO.md](TODO.md) (Italian).
 | `src/gui.rs` | Lynx Studio window (Windows and macOS) |
 | `src/mac.rs` | macOS screen capture, pipes and system dialogs |
 | `package.ps1`, `package.sh`, `macos/` | build the Windows exe and the macOS app |
+| `assets/icon.png` | `macos/icon.svg` as shown inside Lynx Studio |
 | `static/index.html` | viewer page, embedded in the relay |
 | `deploy/` | Docker Compose files and deploy script |
 
