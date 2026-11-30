@@ -30,16 +30,21 @@ pub fn screen_names() -> Vec<String> {
         .collect()
 }
 
+/// The ffmpeg inside the app, from the folder of our own executable (see `package.sh`).
+fn app_ffmpeg_dir(own: &Path) -> Option<PathBuf> {
+    Some(own.parent()?.parent()?.join("Helpers"))
+}
+
 /// The program meant by the ffmpeg setting. Left at its default it is the copy inside the app,
 /// else the one in PATH, else Homebrew's: an app opened from the Finder has a bare PATH.
 pub fn find_ffmpeg(setting: &str) -> String {
     if setting != "ffmpeg" {
         return setting.to_string();
     }
-    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+    let inside = std::env::current_exe().ok().and_then(|p| app_ffmpeg_dir(&p));
     let path = std::env::var_os("PATH").unwrap_or_default();
     let usual = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
-    first_ffmpeg(beside.into_iter().chain(std::env::split_paths(&path)).chain(usual))
+    first_ffmpeg(inside.into_iter().chain(std::env::split_paths(&path)).chain(usual))
         .unwrap_or_else(|| setting.to_string())
 }
 
@@ -49,7 +54,7 @@ fn first_ffmpeg(dirs: impl Iterator<Item = PathBuf>) -> Option<String> {
 
 /// Whether the app carries its own ffmpeg.
 pub fn ffmpeg_bundled() -> bool {
-    std::env::current_exe().is_ok_and(|p| p.with_file_name("ffmpeg").is_file())
+    std::env::current_exe().ok().and_then(|p| app_ffmpeg_dir(&p)).is_some_and(|d| d.join("ffmpeg").is_file())
 }
 
 /// System dialog to choose a .config file; `None` if cancelled.
@@ -163,5 +168,7 @@ fn ffmpeg_is_taken_from_the_first_folder_that_has_it() {
     std::fs::write(full.join("ffmpeg"), "").unwrap();
     assert_eq!(first_ffmpeg([empty, full.clone()].into_iter()), full.join("ffmpeg").to_str().map(String::from));
     assert_eq!(find_ffmpeg("/some/other"), "/some/other", "a chosen program is left alone");
+    let own = Path::new("/Apps/Lynx Studio.app/Contents/MacOS/lynx-stream");
+    assert_eq!(app_ffmpeg_dir(own).unwrap(), Path::new("/Apps/Lynx Studio.app/Contents/Helpers"));
     std::fs::remove_dir_all(root).unwrap();
 }

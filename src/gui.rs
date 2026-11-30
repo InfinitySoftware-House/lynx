@@ -33,7 +33,7 @@ use windows_sys::Win32::{
 };
 
 use crate::app::{AudioDevice, CODECS, DEFAULT_LAYERS, ENCODERS};
-use crate::{MAX_VOLUME, volume_line};
+use crate::{MAX_VOLUME, read_preview_header, volume_line};
 #[cfg(target_os = "macos")]
 use crate::mac::pick_config;
 
@@ -61,6 +61,19 @@ const TEXT: Color32 = Color32::from_rgb(0xed, 0xed, 0xef);
 const DIM: Color32 = Color32::from_rgb(0x90, 0x90, 0x99);
 const ERROR: Color32 = Color32::from_rgb(0xff, 0x8f, 0x85);
 const LIVE: Color32 = Color32::from_rgb(0x5e, 0xd3, 0x8c);
+
+/// The side panel's sections before going live.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Section {
+    #[default]
+    Room,
+    Video,
+    Audio,
+    Server,
+}
+
+const SECTIONS: [(Section, &str); 4] =
+    [(Section::Room, "Stanza"), (Section::Video, "Video"), (Section::Audio, "Audio"), (Section::Server, "Server")];
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -102,6 +115,8 @@ struct Settings {
     mic_volume: u32,
     /// With a video device: play its audio input on this PC while streaming.
     hear: bool,
+    /// Show in this window what is being sent.
+    show_preview: bool,
     fps: u32,
     layers: String,
     /// Highest bitrate of the full-resolution layer; 0 = chosen from the resolution.
@@ -142,6 +157,7 @@ impl Default for Settings {
             mic_name: String::new(),
             mic_volume: 100,
             hear: true,
+            show_preview: true,
             fps: 60,
             layers: DEFAULT_LAYERS.into(),
             max_mbps: 0,
@@ -198,27 +214,68 @@ impl Settings {
         (self.room_ok() && url_ok(self.page())).then(|| format!("{}/?room={}", self.page(), self.room.trim()))
     }
 
-    /// What still prevents starting, if anything.
-    fn problem(&self) -> Option<&'static str> {
+    /// What still prevents starting, if anything, and the section where to fix it.
+    fn problem(&self) -> Option<(Section, &'static str)> {
         if !self.room_ok() {
-            Some("Stanza: da 1 a 64 caratteri tra lettere, numeri, - e _.")
+            Some((Section::Room, "Stanza: da 1 a 64 caratteri tra lettere, numeri, - e _."))
         } else if trimmed(&self.server).is_empty() {
-            Some("Scrivi l'URL del server nella sezione Server.")
+            Some((Section::Server, "Scrivi l'URL del server nella sezione Server."))
         } else if !url_ok(trimmed(&self.server)) {
-            Some("Server: scrivi https://nome:porta, senza altro.")
+            Some((Section::Server, "Server: scrivi https://nome:porta, senza altro."))
         } else if !url_ok(self.page()) {
-            Some("Pagina: scrivi https://nome, senza altro.")
+            Some((Section::Server, "Pagina: scrivi https://nome, senza altro."))
         } else if self.token.trim().is_empty() {
-            Some("Scrivi il token nella sezione Server.")
+            Some((Section::Server, "Scrivi il token nella sezione Server."))
         } else if !self.token.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-            Some("Token: solo lettere, numeri, - e _.")
+            Some((Section::Server, "Token: solo lettere, numeri, - e _."))
         } else if self.share_device && self.video_device.is_empty() {
-            Some("Scegli il dispositivo video.")
+            Some((Section::Video, "Scegli il dispositivo video."))
         } else if self.share_window && !self.share_device && self.hwnd == 0 {
-            Some("Scegli la finestra da condividere.")
+            Some((Section::Video, "Scegli la finestra da condividere."))
         } else {
             None
         }
+    }
+
+    /// What the preview shows: a change of any of these needs another one.
+    fn source_key(&self) -> String {
+        if self.share_device {
+            format!("device {}", self.video_device)
+        } else if self.share_window {
+            format!("window {}", self.hwnd)
+        } else {
+            format!("screen {}", self.monitor)
+        }
+    }
+
+    /// The option choosing what is shared.
+    fn source_arg(&self) -> String {
+        if self.share_device {
+            format!("--video-device={}", self.video_device)
+        } else if self.share_window {
+            format!("--hwnd={}", self.hwnd)
+        } else {
+            format!("--monitor={}", self.monitor)
+        }
+    }
+
+    /// The streamer showing the source without going live; `None` while none is chosen.
+    fn preview_command(&self, exe: &Path) -> Option<Command> {
+        let chosen = if self.share_device { !self.video_device.is_empty() } else { !self.share_window || self.hwnd != 0 };
+        chosen.then(|| {
+            let mut c = Command::new(exe);
+            c.args([
+                "--preview-only".to_string(),
+                // Required by the command line, not used: nothing is sent.
+                "--server=-".into(),
+                "--room=-".into(),
+                "--token=-".into(),
+                self.source_arg(),
+                format!("--ffmpeg={}", self.ffmpeg.trim()),
+                "--stop-on-stdin-close".into(),
+            ]);
+            c
+        })
     }
 
     /// The streamer command. Passcode and token go in the environment, not in the visible command
@@ -228,13 +285,7 @@ impl Settings {
         c.args([
             format!("--server={}", trimmed(&self.server)),
             format!("--room={}", self.room.trim()),
-            if self.share_device {
-                format!("--video-device={}", self.video_device)
-            } else if self.share_window {
-                format!("--hwnd={}", self.hwnd)
-            } else {
-                format!("--monitor={}", self.monitor)
-            },
+            self.source_arg(),
             format!("--fps={}", self.fps),
             format!("--layers={}", self.layers.trim()),
             format!("--codec={}", self.codec),
@@ -266,11 +317,11 @@ impl Settings {
                 c.arg(format!("--mic-device={}", self.mic_device));
             }
         }
-        if self.share_device {
+        if self.show_preview {
             c.arg("--preview");
-            if self.audio && self.hear {
-                c.arg("--hear");
-            }
+        }
+        if self.share_device && self.audio && self.hear {
+            c.arg("--hear");
         }
         c.env("LYNX_TOKEN", self.token.trim()).env_remove("LYNX_PASSWORD");
         if !self.password.is_empty() {
@@ -362,7 +413,15 @@ type Frame = Arc<Mutex<Option<egui::ColorImage>>>;
 
 /// Reads the streamer's raw preview until it stops. Always draining: a full pipe would stall ffmpeg.
 fn read_preview(mut out: impl Read, frame: &Frame, ctx: &egui::Context) {
-    let (w, h) = crate::app::PREVIEW;
+    let mut header = [0; 12];
+    if out.read_exact(&mut header).is_err() {
+        return;
+    }
+    let Some((w, h)) = read_preview_header(&header) else {
+        let _ = std::io::copy(&mut out, &mut std::io::sink());
+        return;
+    };
+    let (w, h) = (w as usize, h as usize);
     let mut buf = vec![0; w * h * 4];
     while out.read_exact(&mut buf).is_ok() {
         *frame.lock().unwrap() = Some(egui::ColorImage::from_rgba_premultiplied([w, h], &buf));
@@ -376,6 +435,18 @@ fn push(log: &Log, line: String) {
         l.pop_front();
     }
     l.push_back(line);
+}
+
+/// Why the preview stopped, from the last messages of the process that made it.
+fn explain(log: &VecDeque<String>) -> String {
+    if log.iter().any(|l| l.contains("screen recording is not allowed")) {
+        return "Consenti a Lynx Studio la registrazione dello schermo in Impostazioni di Sistema > Privacy e \
+                sicurezza, poi chiudi e riapri l'app. Se risulta già consentita, toglila dall'elenco e consentila \
+                di nuovo."
+            .into();
+    }
+    let said: Vec<&str> = log.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    said[said.len().saturating_sub(4)..].join(" ")
 }
 
 /// Whether the streamer's latest news about the server is that it is connected.
@@ -409,8 +480,37 @@ fn clock(d: Duration) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
 }
 
+/// The streamer showing the source while not live.
+struct Idle {
+    /// `source_key` it was started for.
+    key: String,
+    /// `None` once it stopped by itself; kept so that it is not started again and again.
+    child: Option<Child>,
+    /// What it said, to explain a failure.
+    log: Log,
+}
+
+impl Idle {
+    /// Closes its input and waits: a killed streamer would leave its ffmpeg running, and a
+    /// video device can be open only once.
+    fn stop(mut self) {
+        let Some(mut c) = self.child.take() else { return };
+        drop(c.stdin.take());
+        let since = Instant::now();
+        while matches!(c.try_wait(), Ok(None)) {
+            if since.elapsed() > Duration::from_secs(2) {
+                let _ = c.kill();
+                let _ = c.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 struct App {
     s: Settings,
+    section: Section,
     /// The icon beside the name, once the window is up.
     logo: Option<egui::TextureHandle>,
     screens: Vec<String>,
@@ -422,6 +522,9 @@ struct App {
     log: Log,
     frame: Frame,
     preview: Option<egui::TextureHandle>,
+    /// The running streamer was asked for preview pictures.
+    previewing: bool,
+    idle: Option<Idle>,
     /// The preview fills the whole screen.
     fullscreen: bool,
     show_log: bool,
@@ -438,22 +541,34 @@ impl App {
         if let Err(e) = save(&self.s) {
             push(&self.log, format!("impostazioni non salvate: {e:#}"));
         }
-        let mut command = self.s.command(&std::env::current_exe()?);
+        self.stop_idle();
+        let command = self.s.command(&std::env::current_exe()?);
+        self.log.lock().unwrap().clear();
+        let child = self.spawn(command, self.s.show_preview, self.log.clone(), ctx)?;
+        self.previewing = self.s.show_preview;
+        self.child = Some(child);
+        self.started = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Runs the streamer: its messages go to `log`, its preview, if asked for, to the window.
+    fn spawn(&mut self, mut command: Command, preview: bool, log: Log, ctx: &egui::Context) -> Result<Child> {
         command
             .stdin(Stdio::piped()) // closing it is the stop signal, also if this window dies
-            .stdout(if self.s.share_device { Stdio::piped() } else { Stdio::null() })
+            .stdout(if preview { Stdio::piped() } else { Stdio::null() })
             .stderr(Stdio::piped());
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         let mut child = command.spawn().context("avvio dello streamer")?;
+        // A new one: a process that is ending cannot write into it.
         self.frame = Frame::default();
+        self.preview = None;
         if let Some(out) = child.stdout.take() {
             let (frame, ctx) = (self.frame.clone(), ctx.clone());
             std::thread::spawn(move || read_preview(out, &frame, &ctx));
         }
         let err = child.stderr.take().unwrap();
-        let (log, ctx) = (self.log.clone(), ctx.clone());
-        log.lock().unwrap().clear();
+        let ctx = ctx.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(err).split(b'\n') {
                 let Ok(line) = line else { break };
@@ -461,12 +576,57 @@ impl App {
                 ctx.request_repaint();
             }
         });
-        self.child = Some(child);
-        self.started = Some(Instant::now());
-        Ok(())
+        Ok(child)
     }
 
+    fn stop_idle(&mut self) {
+        if let Some(idle) = self.idle.take() {
+            idle.stop();
+            self.preview = None;
+        }
+    }
+
+    /// While not live, keeps the preview of the chosen source running, if it is wanted.
+    fn follow_source(&mut self, ctx: &egui::Context) {
+        if self.child.is_some() {
+            return;
+        }
+        let exe = std::env::current_exe().ok().filter(|_| self.s.show_preview);
+        let Some(command) = exe.and_then(|exe| self.s.preview_command(&exe)) else {
+            self.stop_idle();
+            return;
+        };
+        let key = self.s.source_key();
+        if let Some(idle) = &mut self.idle
+            && idle.key == key
+        {
+            let ended = idle.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None)));
+            if ended {
+                idle.child = None;
+                self.preview = None;
+            } else if idle.child.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            return;
+        }
+        self.stop_idle();
+        let log = Log::default();
+        let child = self.spawn(command, true, log.clone(), ctx);
+        let child = child.map_err(|e| push(&log, format!("{e:#}"))).ok();
+        self.idle = Some(Idle { key, child, log });
+    }
+
+    /// The settings of the chosen section.
     fn form(&mut self, ui: &mut egui::Ui) {
+        match self.section {
+            Section::Room => self.room(ui),
+            Section::Video => self.video(ui),
+            Section::Audio => self.audio(ui),
+            Section::Server => self.server(ui),
+        }
+    }
+
+    fn room(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.s;
         card(ui, "Stanza", |ui| {
             text(ui, "Nome", &mut s.room, "es. gta6", false);
@@ -474,8 +634,10 @@ impl App {
             ui.checkbox(&mut s.listed, "Mostra la stanza nella pagina del server");
         });
         self.share(ui);
+    }
+
+    fn video(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.s;
-        let devices = &mut self.devices;
         #[cfg(windows)]
         let videos = &self.videos;
         let screens = &self.screens;
@@ -484,7 +646,7 @@ impl App {
             #[cfg(windows)]
             {
                 let mut kind = if s.share_device { 2 } else { u8::from(s.share_window) };
-                segmented(ui, &mut kind, ["Schermo", "Finestra", "Dispositivo"]);
+                segmented(ui, &mut kind, &[(0, "Schermo"), (1, "Finestra"), (2, "Dispositivo")]);
                 (s.share_window, s.share_device) = (kind == 1, kind == 2);
             }
             #[cfg(windows)]
@@ -515,25 +677,9 @@ impl App {
                     .labelled_by(label);
             }
         });
-        card(ui, "Audio di sistema", |ui| {
-            ui.checkbox(&mut s.audio, "Trasmetti l'audio di sistema");
-            if s.audio {
-                audio_picker(ui, s, devices);
-                volume_slider(ui, "Volume audio di sistema", &mut s.audio_volume);
-            }
-            if s.audio && s.share_device {
-                ui.checkbox(&mut s.hear, "Ascolta l'ingresso su questo PC");
-                if s.hear && !devices.iter().any(|d| d.input && d.id == s.audio_device) {
-                    hint(ui, "Per sentire il gioco scegli come sorgente l'ingresso della scheda.");
-                }
-            }
-        });
-        card(ui, "Microfono", |ui| {
-            ui.checkbox(&mut s.mic, "Trasmetti il microfono");
-            if s.mic {
-                mic_picker(ui, s, devices);
-                volume_slider(ui, "Volume microfono", &mut s.mic_volume);
-            }
+        card(ui, "Anteprima", |ui| {
+            ui.checkbox(&mut s.show_preview, "Mostra l'anteprima");
+            hint(ui, "Vedi qui ciò che mandi, anche prima della diretta. Spegnila se il computer fatica.");
         });
         card(ui, "Qualità", |ui| {
             let label = caption(ui, "Bitrate massimo");
@@ -558,7 +704,6 @@ impl App {
                         choice(ui, "Preset NVENC", &mut s.preset, &["auto", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
                     }
                     number(ui, "Keyframe ogni (s)", &mut s.gop_sec, 1..=10);
-                    number(ui, "Audio kbps", &mut s.audio_kbps, 16..=510);
                 });
                 text(ui, "Layer (kbps)", &mut s.layers, "source,1080:10000", false);
                 #[cfg(windows)]
@@ -567,6 +712,39 @@ impl App {
                 let bundled = crate::mac::ffmpeg_bundled();
                 let ffmpeg = if bundled { "ffmpeg (incluso)" } else { "ffmpeg" };
                 text(ui, ffmpeg, &mut s.ffmpeg, "ffmpeg", false);
+            });
+        });
+    }
+
+    fn audio(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.s;
+        let devices = &mut self.devices;
+        card(ui, "Audio di sistema", |ui| {
+            ui.checkbox(&mut s.audio, "Trasmetti l'audio di sistema");
+            if s.audio {
+                audio_picker(ui, s, devices);
+                volume_slider(ui, "Volume audio di sistema", &mut s.audio_volume);
+            }
+            if s.audio && s.share_device {
+                ui.checkbox(&mut s.hear, "Ascolta l'ingresso su questo PC");
+                if s.hear && !devices.iter().any(|d| d.input && d.id == s.audio_device) {
+                    hint(ui, "Per sentire il gioco scegli come sorgente l'ingresso della scheda.");
+                }
+            }
+        });
+        card(ui, "Microfono", |ui| {
+            ui.checkbox(&mut s.mic, "Trasmetti il microfono");
+            if s.mic {
+                mic_picker(ui, s, devices);
+                volume_slider(ui, "Volume microfono", &mut s.mic_volume);
+            }
+        });
+        let advanced = egui::CollapsingHeader::new(RichText::new("Impostazioni avanzate").color(DIM));
+        advanced.id_salt("audio_advanced").show(ui, |ui| {
+            card(ui, "", |ui| {
+                egui::Grid::new("audio_numbers").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                    number(ui, "Audio kbps", &mut s.audio_kbps, 16..=510);
+                });
             });
         });
     }
@@ -628,48 +806,44 @@ impl App {
         }
     }
 
-    /// The big preview on the left. Only video devices have a picture: for a screen or a
-    /// window the streamer captures on the GPU and sends no preview.
+    /// The big preview on the left: what is shared, live or about to be.
     fn stage(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
-        let width = avail.x.min(avail.y * 16.0 / 9.0).max(0.0);
-        let size = vec2(width, width * 9.0 / 16.0);
         let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
-        let fitted = Rect::from_center_size(rect.center(), size);
         let live = self.child.is_some();
         let radius = if self.fullscreen { 0 } else { 14 };
         let mut toggle = false;
+        let corner = |x: f32| Rect::from_min_size(pos2(x, rect.max.y - 48.0), vec2(150.0, 34.0));
         match &self.preview {
-            Some(t) if live => {
+            Some(t) if self.s.show_preview => {
                 ui.painter().rect_filled(rect, radius, Color32::BLACK);
+                // As large as fits, in the shared source's own shape.
+                let source = t.size_vec2();
+                let size = source * (avail.x / source.x).min(avail.y / source.y).max(0.0);
+                let fitted = Rect::from_center_size(rect.center(), size);
                 ui.put(fitted, egui::Image::new((t.id(), size)).corner_radius(radius));
-                // Before the button, which has to stay on top.
-                let picture = ui.interact(rect, ui.id().with("preview"), egui::Sense::click());
+                // Before the buttons, which have to stay on top.
+                let picture = ui.interact(rect, ui.scope_id().with("preview"), egui::Sense::click());
                 // In full screen the button gets out of the way while the mouse is still.
                 let button = (!self.fullscreen || ui.input(|i| i.pointer.time_since_last_movement()) < 2.0).then(|| {
-                    let corner = Rect::from_min_size(rect.max - vec2(164.0, 48.0), vec2(150.0, 34.0));
                     let name = if self.fullscreen { "Esci (Esc)" } else { "Schermo intero (F)" };
-                    ui.put(corner, egui::Button::new(name).fill(BG).corner_radius(10))
+                    ui.put(corner(rect.max.x - 164.0), egui::Button::new(name).fill(BG).corner_radius(10))
                 });
+                // F typed in a field is just a letter.
+                let typing = ui.ctx().egui_wants_keyboard_input();
                 let (f, esc) = ui.input(|i| (i.key_pressed(egui::Key::F), i.key_pressed(egui::Key::Escape)));
-                toggle = f || (self.fullscreen && esc) || picture.double_clicked() || button.is_some_and(|b| b.clicked());
-            }
-            _ => {
-                let p = ui.painter();
-                p.rect_filled(rect, 14, SURFACE);
-                let (title, detail) = match (live, self.s.share_device) {
-                    (true, true) => ("In attesa dell'immagine…", self.source().to_string()),
-                    (true, false) => ("Stai trasmettendo", self.source().to_string()),
-                    (false, _) => ("Pronto per andare in diretta", self.source().to_string()),
-                };
-                let center = rect.center();
-                p.text(center - vec2(0.0, 12.0), Align2::CENTER_CENTER, title, semibold(22.0), TEXT);
-                p.text(center + vec2(0.0, 16.0), Align2::CENTER_CENTER, detail, FontId::proportional(14.0), DIM);
-                if live && !self.s.share_device {
-                    let note = "Per schermi e finestre l'anteprima non è disponibile: guarda la stanza dal browser.";
-                    p.text(center + vec2(0.0, 44.0), Align2::CENTER_CENTER, note, FontId::proportional(12.0), DIM);
+                toggle = (f && !typing)
+                    || (self.fullscreen && esc)
+                    || picture.double_clicked()
+                    || button.is_some_and(|b| b.clicked());
+                if !self.fullscreen {
+                    let hide = egui::Button::new("Nascondi anteprima").fill(BG).corner_radius(10);
+                    if ui.put(corner(rect.min.x + 14.0), hide).clicked() {
+                        self.s.show_preview = false;
+                    }
                 }
             }
+            _ => self.no_picture(ui, rect),
         }
         if !self.fullscreen {
             ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, LINE), StrokeKind::Inside);
@@ -810,6 +984,48 @@ impl App {
         }
     }
 
+    /// The preview area when there is no picture: why, and what to do about it.
+    fn no_picture(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let live = self.child.is_some();
+        // The preview that stopped by itself says why in its last message.
+        let failure = self.idle.as_ref().filter(|i| !live && i.child.is_none() && self.s.show_preview);
+        let failure = failure.map(|i| explain(&i.log.lock().unwrap()));
+        let starting = !live && self.idle.as_ref().is_some_and(|i| i.child.is_some());
+        let title = if failure.is_some() {
+            "Anteprima non disponibile"
+        } else if live && self.previewing && self.s.show_preview {
+            "In attesa dell'immagine…"
+        } else if live {
+            "Stai trasmettendo"
+        } else if starting {
+            "Preparo l'anteprima…"
+        } else {
+            "Pronto per andare in diretta"
+        };
+        let center = rect.center();
+        let detail = self.source().to_string();
+        let p = ui.painter();
+        p.rect_filled(rect, 14, SURFACE);
+        p.text(center - vec2(0.0, 12.0), Align2::CENTER_CENTER, title, semibold(22.0), TEXT);
+        p.text(center + vec2(0.0, 16.0), Align2::CENTER_CENTER, detail, FontId::proportional(14.0), DIM);
+        let button = Rect::from_center_size(center + vec2(0.0, 58.0), vec2(170.0, 34.0));
+        if let Some(why) = failure {
+            let space = Rect::from_center_size(center + vec2(0.0, 118.0), vec2(rect.width() * 0.8, 70.0));
+            ui.put(space, egui::Label::new(RichText::new(why).small().color(DIM)).wrap());
+            if ui.put(button, egui::Button::new("Riprova").corner_radius(10)).clicked() {
+                self.idle = None; // started again at the next frame
+            }
+        } else if live && !self.previewing {
+            let note = "Anteprima spenta in questa diretta: tornerà alla prossima.";
+            let at = center + vec2(0.0, 44.0);
+            ui.painter().text(at, Align2::CENTER_CENTER, note, FontId::proportional(12.0), DIM);
+        } else if !self.s.show_preview
+            && ui.put(button, egui::Button::new("Mostra anteprima").corner_radius(10)).clicked()
+        {
+            self.s.show_preview = true;
+        }
+    }
+
     /// The streamer's messages: the last one, or all of them.
     fn messages(&mut self, ui: &mut egui::Ui) {
         let log = self.log.lock().unwrap();
@@ -843,8 +1059,12 @@ impl App {
             }
         } else {
             let problem = self.s.problem();
-            if let Some(p) = problem {
-                hint(ui, p);
+            if let Some((section, what)) = problem {
+                let text = RichText::new(what).small().color(DIM);
+                let link = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.section = section;
+                }
             }
             let start = egui::Button::new(RichText::new("Vai in diretta").font(semibold(14.0)).color(BG)).fill(LIVE);
             let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(12)));
@@ -1032,19 +1252,19 @@ fn hint(ui: &mut egui::Ui, what: &str) {
     ui.label(RichText::new(what).small().color(DIM));
 }
 
-/// One choice out of three, side by side.
-#[cfg(windows)]
-fn segmented(ui: &mut egui::Ui, value: &mut u8, names: [&str; 3]) {
+/// One choice out of a few, side by side.
+fn segmented<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
     egui::Frame::new().fill(FIELD).corner_radius(10).inner_margin(3).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         // The row and the buttons must be equally tall, or the buttons sit off centre.
         ui.spacing_mut().interact_size.y = 30.0;
-        let width = (ui.available_width() - 6.0) / 3.0;
+        let gaps = 3.0 * (options.len() - 1) as f32;
+        let width = (ui.available_width() - gaps) / options.len() as f32;
         ui.horizontal(|ui| {
-            for (i, name) in (0u8..).zip(names) {
-                let button = egui::Button::selectable(*value == i, name).corner_radius(8);
+            for &(option, name) in options {
+                let button = egui::Button::selectable(*value == option, name).corner_radius(8);
                 if ui.add_sized([width, 30.0], button).clicked() {
-                    *value = i;
+                    *value = option;
                 }
             }
         });
@@ -1090,15 +1310,17 @@ impl eframe::App for App {
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             }
         }
+        self.follow_source(ui.ctx());
         let new = self.frame.lock().unwrap().take();
-        if let (true, Some(image)) = (self.child.is_some(), new) {
+        let showing = self.child.is_some() || self.idle.as_ref().is_some_and(|i| i.child.is_some());
+        if let (true, Some(image)) = (showing, new) {
             match &mut self.preview {
                 Some(t) => t.set(image, egui::TextureOptions::LINEAR),
                 None => self.preview = Some(ui.ctx().load_texture("preview", image, egui::TextureOptions::LINEAR)),
             }
         }
         // No picture left to show: back to the window, where the controls are.
-        if self.fullscreen && self.preview.is_none() {
+        if self.fullscreen && (self.preview.is_none() || !self.s.show_preview) {
             self.set_fullscreen(ui.ctx(), false);
         }
         if self.fullscreen {
@@ -1129,14 +1351,19 @@ impl eframe::App for App {
         egui::Panel::right("side").frame(side).resizable(false).exact_size(SIDE_WIDTH).show_separator_line(false).show(ui, |ui| {
             egui::Panel::bottom("footer").frame(bar(12, 14)).resizable(false).show(ui, |ui| self.footer(ui));
             egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let live = self.child.is_some();
+                if !live {
+                    segmented(ui, &mut self.section, &SECTIONS);
+                    ui.add_space(4.0);
+                }
+                let area = if live { None } else { Some(SECTIONS.iter().position(|s| s.0 == self.section)) };
+                egui::ScrollArea::vertical().id_salt(("side", area)).auto_shrink(false).show(ui, |ui| {
                     // Room for the scroll bar, so it never covers the cards.
                     ui.set_max_width(ui.available_width() - 8.0);
-                    if self.child.is_some() {
+                    if live {
                         self.live(ui);
                     } else {
                         self.form(ui);
-                        self.server(ui);
                     }
                 });
             });
@@ -1146,6 +1373,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.stop_idle();
         let _ = save(&self.s);
     }
 }
@@ -1258,7 +1486,10 @@ fn window() -> Result<()> {
     #[cfg(target_os = "macos")]
     let screens = crate::mac::screen_names();
     let devices = crate::app::audio_devices();
+    // Without a server nothing can start: open there.
+    let unset = trimmed(&s.server).is_empty() || s.token.trim().is_empty();
     let mut app = App {
+        section: if unset { Section::Server } else { Section::Room },
         s,
         logo: None,
         screens,
@@ -1268,6 +1499,8 @@ fn window() -> Result<()> {
         log: Log::default(),
         frame: Frame::default(),
         preview: None,
+        previewing: false,
+        idle: None,
         fullscreen: false,
         show_log: false,
         started: None,
@@ -1352,7 +1585,7 @@ mod tests {
         let c = s.command(Path::new("lynx-stream"));
         let args: Vec<_> = c.get_args().map(|a| a.to_str().unwrap().to_string()).collect();
         assert!(args.iter().all(|a| !a.contains("tok") && !a.contains("pw")), "secret on command line");
-        assert!(!args.iter().any(|a| a == "--preview" || a == "--hear"), "devices only");
+        assert!(!args.iter().any(|a| a == "--hear"), "devices only");
         let line = ["lynx-stream".to_string(), "--token=tok".into()].into_iter().chain(args);
         let parsed = crate::app::Args::try_parse_from(line).unwrap();
         assert_eq!(parsed.server, "https://h:1");
@@ -1418,6 +1651,46 @@ mod tests {
     fn the_icon_can_be_read() {
         let icon = icon().unwrap();
         assert_eq!((icon.width, icon.height, icon.rgba.len()), (128, 128, 128 * 128 * 4));
+    }
+
+    #[test]
+    fn preview_is_asked_for_unless_turned_off() {
+        let asked = |s: Settings| s.command(Path::new("x")).get_args().any(|a| a == "--preview");
+        assert!(asked(ready()), "on by default, for screens too");
+        assert!(!asked(Settings { show_preview: false, ..ready() }));
+    }
+
+    #[test]
+    fn preview_before_going_live_needs_only_a_source() {
+        let command = |s: &Settings| s.preview_command(Path::new("x"));
+        let c = command(&Settings { token: "s3cret".into(), password: "s3cret".into(), ..Default::default() }).expect("a screen needs no server");
+        assert!(c.get_args().all(|a| !a.to_str().unwrap().contains("s3cret")), "secret on command line");
+        let line = ["x".into()].into_iter().chain(c.get_args().map(|a| a.to_os_string()));
+        let parsed = crate::app::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap();
+        assert!(parsed.preview_only && c.get_envs().next().is_none(), "no secrets");
+        assert!(command(&Settings { share_device: true, ..ready() }).is_none(), "no device chosen yet");
+        assert!(command(&Settings { share_window: true, ..ready() }).is_none(), "no window chosen yet");
+        let other = Settings { monitor: 1, ..ready() };
+        assert_ne!(ready().source_key(), other.source_key());
+        assert_eq!(ready().source_key(), Settings { room: "x".into(), ..ready() }.source_key());
+    }
+
+    #[test]
+    fn a_stopped_preview_says_why() {
+        let log = |lines: &[&str]| explain(&lines.iter().map(|l| l.to_string()).collect());
+        assert_eq!(log(&["Error: starting ffmpeg", "", "Caused by:", "    not found"]), "Error: starting ffmpeg Caused by: not found");
+        assert!(log(&["Error: screen recording is not allowed: x"]).starts_with("Consenti a Lynx Studio"));
+        assert_eq!(log(&[]), "");
+    }
+
+    #[test]
+    fn a_problem_points_to_its_section() {
+        let at = |s: Settings| s.problem().map(|p| p.0);
+        assert_eq!(at(Settings { room: String::new(), ..ready() }), Some(Section::Room));
+        assert_eq!(at(Settings { server: String::new(), ..ready() }), Some(Section::Server));
+        assert_eq!(at(Settings { token: String::new(), ..ready() }), Some(Section::Server));
+        assert_eq!(at(Settings { share_device: true, ..ready() }), Some(Section::Video));
+        assert_eq!(at(ready()), None);
     }
 
     #[test]
