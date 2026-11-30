@@ -492,7 +492,7 @@ async function snapshot(name, canvas) {
     await t.ready;
     const { value: bidi } = await t.incomingBidirectionalStreams.getReader().read();
     const w = bidi.writable.getWriter();
-    sendJson(w, { password: '' });
+    sendJson(w, { password: '', layer: 255 }); // the smallest: no reason to wake a bigger one
     const rd = bidi.readable.getReader();
     let buf = new Uint8Array(0);
     while (buf.length < 4 || buf.length < 4 + new DataView(buf.buffer, buf.byteOffset).getUint32(0)) {

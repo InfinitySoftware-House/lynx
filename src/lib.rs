@@ -6,7 +6,8 @@
 //!   stale frames can be reset individually).
 //! - Audio: one QUIC datagram per Opus packet, carrying the previous packet too
 //!   (`[u16 BE len(cur)][cur][prev]`) so a single loss is recovered without retransmit.
-//! - Control: bidi stream with `[u32 BE len][json]` messages.
+//! - Control: bidi stream with `[u32 BE len][json]` messages. The relay may answer a streamer
+//!   with [`Upload`] messages.
 
 pub const HEADER_LEN: usize = 16;
 pub const KIND_VIDEO: u8 = 1;
@@ -72,7 +73,17 @@ pub struct PubHello {
     pub password: Option<String>,
     /// Show the room in the relay's public list.
     pub listed: bool,
+    /// The streamer follows [`Upload`] messages: it can stop sending layers nobody watches.
+    #[serde(default)]
+    pub pausable: bool,
     pub init: StreamInit,
+}
+
+/// From the relay to a `pausable` streamer: the layers to send from now on.
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+pub struct Upload {
+    /// One entry per layer, in `StreamInit` order.
+    pub layers: Vec<bool>,
 }
 
 /// `[u32 BE len][json]` control message.
@@ -93,6 +104,12 @@ mod tests {
         assert_eq!(old.buffer_ms, 0);
         let sent = serde_json::to_value(StreamInit { buffer_ms: 250, ..old }).unwrap();
         assert_eq!(sent["buffer_ms"], 250);
+    }
+
+    #[test]
+    fn older_streamer_is_never_asked_to_pause() {
+        let old = r#"{"password":null,"listed":false,"init":{"layers":[],"audio":true}}"#;
+        assert!(!serde_json::from_str::<PubHello>(old).unwrap().pausable);
     }
 
     #[test]

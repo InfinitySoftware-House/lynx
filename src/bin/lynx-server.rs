@@ -5,12 +5,17 @@
 //! undelivered frame gets too old, all in-flight frames are reset (no stale
 //! backlog, latency snaps back), the viewer drops one layer and resumes at
 //! that layer's next keyframe. After a quiet period it probes one layer up.
+//!
+//! The streamer is told which layers somebody needs and uploads only those, plus the smallest.
 
 use std::{
     collections::{HashMap, VecDeque},
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU16, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -18,7 +23,7 @@ use anyhow::{Context, Result, bail};
 use axum::{Json, Router, response::Html, routing::get};
 use bytes::Bytes;
 use clap::Parser;
-use lynx::{HEADER_LEN, Header, KIND_AUDIO, KIND_VIDEO, MAX_FRAME, PubHello, StreamInit, frame_json};
+use lynx::{HEADER_LEN, Header, KIND_AUDIO, KIND_VIDEO, MAX_FRAME, PubHello, StreamInit, Upload, frame_json};
 use tokio::{
     sync::{broadcast, watch},
     task::JoinHandle,
@@ -50,6 +55,16 @@ struct Args {
     /// Hostnames/IPs for the self-signed certificate (comma separated).
     #[arg(long, default_value = "localhost,127.0.0.1,::1")]
     san: String,
+}
+
+/// Layers the relay caches and can ask to pause; any beyond are forwarded and always uploaded.
+const MAX_LAYERS: usize = 16;
+/// How long a layer is still uploaded after its last viewer left, so that quality going back and
+/// forth does not stop and restart it.
+const LINGER: Duration = Duration::from_secs(5);
+
+fn bit(layer: usize) -> u16 {
+    if layer < MAX_LAYERS { 1 << layer } else { 0 }
 }
 
 #[derive(Clone)]
@@ -84,13 +99,18 @@ struct Room {
     /// so it sees a picture immediately even on a static screen (no frames are produced).
     /// Until a layer's first keyframe lands it holds only the deltas that got here before it.
     gop: Mutex<Vec<Vec<Packet>>>,
+    /// Layers the streamer was told not to send (bit per layer); changed only under `gop`'s lock.
+    paused: AtomicU16,
+    /// Per layer: how many viewers receive it or wait for it.
+    want: watch::Sender<[u32; MAX_LAYERS]>,
 }
 
 impl Room {
     fn cache(&self, p: &Packet) {
         let l = p.h.layer as usize;
         let mut g = self.gop.lock().unwrap();
-        if l >= 16 {
+        // A paused layer's last frames are still arriving: cached, they would be shown as current.
+        if l >= MAX_LAYERS || self.paused.load(Ordering::Relaxed) & bit(l) != 0 {
             return;
         }
         if g.len() <= l {
@@ -113,6 +133,17 @@ impl Room {
         }
     }
 
+    /// Marks the layers in `mask` as paused and drops their cache, which is about to go stale.
+    fn pause(&self, mask: u16) {
+        let mut g = self.gop.lock().unwrap();
+        self.paused.store(mask, Ordering::Relaxed);
+        for (l, c) in g.iter_mut().enumerate() {
+            if mask & bit(l) != 0 {
+                c.clear();
+            }
+        }
+    }
+
     /// The cached frames that follow the keyframe `key` and are already here.
     fn after(&self, key: &Header) -> Vec<Packet> {
         let g = self.gop.lock().unwrap();
@@ -128,6 +159,7 @@ impl Room {
 
 struct State {
     token: String,
+    linger: Duration,
     rooms: Mutex<HashMap<String, Arc<Room>>>,
 }
 
@@ -145,6 +177,8 @@ impl State {
                     init: watch::channel(None).0,
                     publisher: Mutex::new(None),
                     gop: Mutex::default(),
+                    paused: AtomicU16::new(0),
+                    want: watch::channel([0; MAX_LAYERS]).0,
                 })
             })
             .clone()
@@ -204,7 +238,7 @@ async fn main() -> Result<()> {
     config.quic_config_mut().transport_config(Arc::new(transport()));
     let endpoint = Endpoint::server(config)?;
 
-    let state = Arc::new(State { token: args.token.clone(), rooms: Mutex::default() });
+    let state = Arc::new(State { token: args.token.clone(), linger: LINGER, rooms: Mutex::default() });
     let page_cfg = serde_json::json!({ "port": args.port, "certHash": cert_hash });
     let list_state = state.clone();
     let app = Router::new()
@@ -279,7 +313,7 @@ async fn handle(inc: IncomingSession, st: Arc<State>) -> Result<()> {
                 bail!("publisher with bad token");
             }
             let conn = req.accept().await?;
-            let r = publisher(conn, st.room(room)).await;
+            let r = publisher(conn, st.room(room), st.linger).await;
             st.gc(room);
             r
         }
@@ -308,14 +342,60 @@ async fn read_json<T: serde::de::DeserializeOwned>(s: &mut RecvStream) -> Result
     Ok(serde_json::from_slice(&body)?)
 }
 
-async fn publisher(conn: Connection, room: Arc<Room>) -> Result<()> {
+/// Tells the streamer which layers to upload: those somebody receives or waits for, kept for
+/// `linger` after the last one left, and always the smallest, so that whoever joins sees a picture
+/// at once. Never returns.
+async fn steer(mut ctl: SendStream, room: &Room, publisher: usize, n: usize, linger: Duration) {
+    use tokio::time::Instant;
+    let mut want = room.want.subscribe();
+    let mut unwanted_since = [None::<Instant>; MAX_LAYERS];
+    let mut sent = vec![true; n];
+    loop {
+        let counts = *want.borrow_and_update();
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        let mut layers = vec![true; n];
+        for (l, upload) in layers.iter_mut().enumerate().take(MAX_LAYERS.min(n.saturating_sub(1))) {
+            if counts[l] > 0 {
+                unwanted_since[l] = None;
+                continue;
+            }
+            let until = *unwanted_since[l].get_or_insert(now) + linger;
+            *upload = until > now;
+            if *upload {
+                next = Some(next.map_or(until, |t| t.min(until)));
+            }
+        }
+        if layers != sent {
+            {
+                // A streamer that has just been replaced must not pause its successor's layers.
+                let current = room.publisher.lock().unwrap();
+                if current.as_ref().is_none_or(|c| c.stable_id() != publisher) {
+                    break;
+                }
+                room.pause(layers.iter().enumerate().filter(|(_, on)| !**on).fold(0, |m, (l, _)| m | bit(l)));
+            }
+            if ctl.write_all(&frame_json(&Upload { layers: layers.clone() })).await.is_err() {
+                break;
+            }
+            sent = layers;
+        }
+        tokio::select! {
+            r = want.changed() => if r.is_err() { break },
+            _ = tokio::time::sleep_until(next.unwrap_or(now)), if next.is_some() => {}
+        }
+    }
+    std::future::pending().await
+}
+
+async fn publisher(conn: Connection, room: Arc<Room>, linger: Duration) -> Result<()> {
     let id = conn.stable_id();
     if let Some(old) = room.publisher.lock().unwrap().replace(conn.clone()) {
         old.close(VarInt::from_u32(1), b"replaced by new streamer");
     }
     let r = async {
-        let (_ctl_send, mut ctl) = conn.accept_bi().await?;
-        let PubHello { password, listed, init } = read_json(&mut ctl).await?;
+        let (ctl_send, mut ctl) = conn.accept_bi().await?;
+        let PubHello { password, listed, pausable, init } = read_json(&mut ctl).await?;
         eprintln!(
             "streamer up: {} layers, audio={}, passcode={}, listed={listed}",
             init.layers.len(),
@@ -324,10 +404,24 @@ async fn publisher(conn: Connection, room: Arc<Room>) -> Result<()> {
         );
         // Access first: no new frame may reach a viewer who lacks the new passcode.
         room.access.send_replace(Access { password, listed });
+        room.pause(0);
         room.gop.lock().unwrap().clear();
+        let n = init.layers.len();
         room.init.send_replace(Some(init));
+        let steering = async {
+            match pausable {
+                true => steer(ctl_send, &room, id, n, linger).await,
+                // Holds the stream open: an older streamer expects nothing on it.
+                false => {
+                    let _open = ctl_send;
+                    std::future::pending().await
+                }
+            }
+        };
+        tokio::pin!(steering);
         loop {
             tokio::select! {
+                _ = &mut steering => {}
                 s = conn.accept_uni() => {
                     let mut s = s?;
                     let room = room.clone();
@@ -372,6 +466,10 @@ struct Pref {
 struct ViewerHello {
     #[serde(default)]
     password: String,
+    /// Layer asked for from the start (one past the end = the smallest); previews use it so as not
+    /// to wake a bigger one.
+    #[serde(default)]
+    layer: Option<u8>,
 }
 
 /// Tells the viewer its passcode is not accepted, then hangs up.
@@ -388,7 +486,7 @@ async fn viewer(conn: Connection, room: Arc<Room>) -> Result<()> {
     // Subscribed before authentication so `gc` counts this viewer.
     let mut rx = room.tx.subscribe();
     let (mut ctl_send, mut ctl_recv) = conn.open_bi().await?.await?;
-    let ViewerHello { password } =
+    let ViewerHello { password, layer } =
         tokio::time::timeout(Duration::from_secs(10), read_json(&mut ctl_recv)).await??;
     if !password.is_empty() {
         // shortcut: a flood of wrong guesses also delays honest joins to this room; rate limit
@@ -416,12 +514,14 @@ async fn viewer(conn: Connection, room: Arc<Room>) -> Result<()> {
     });
 
     let mut fwd = Fwd::new(conn.clone(), room.clone(), password.clone());
+    fwd.manual = layer;
     let init = init_rx.borrow_and_update().clone();
     fwd.reset(init.as_ref());
     ctl_send.write_all(&frame_json(&init)).await?;
 
     let mut revoked = false;
     loop {
+        fwd.declare();
         tokio::select! {
             // The passcode changed under this viewer.
             _ = async { let _ = access_rx.wait_for(|a| !a.allows(&password)).await; } => {
@@ -470,6 +570,8 @@ struct Fwd {
     last_change: Instant,
     last_up: Instant,
     fails: u32,
+    /// Layers counted in the room's `want` on behalf of this viewer.
+    declared: u16,
 }
 
 impl Fwd {
@@ -493,6 +595,24 @@ impl Fwd {
             last_change: now,
             last_up: now - Duration::from_secs(3600),
             fails: 0,
+            declared: 0,
+        }
+    }
+
+    /// Records in the room which layers this viewer receives or waits for.
+    fn declare(&mut self) {
+        let mask = if self.n_layers == 0 {
+            0
+        } else {
+            bit(self.target.into()) | self.cur.map_or(0, |l| bit(l.into()))
+        };
+        let old = std::mem::replace(&mut self.declared, mask);
+        if mask != old {
+            self.room.want.send_modify(|count| {
+                for (l, c) in count.iter_mut().enumerate() {
+                    *c = *c + u32::from(mask & bit(l) != 0) - u32::from(old & bit(l) != 0);
+                }
+            });
         }
     }
 
@@ -510,19 +630,29 @@ impl Fwd {
     /// Switch to `target` right now using the cached GOP instead of waiting for its next
     /// keyframe. Used on join and manual changes, not for congestion/probing (it is a burst).
     fn jump(&mut self) {
-        if self.cur == Some(self.target) {
+        if self.cur == Some(self.target) || self.send_cached(self.target) {
             return;
         }
-        let mut gop = self.room.gop.lock().unwrap().get(self.target as usize).cloned().unwrap_or_default();
+        // Nothing of the target yet (nobody was watching it): show the smallest layer, which is
+        // always uploaded, until the target's keyframe arrives.
+        if self.cur.is_none() && self.n_layers > 0 {
+            self.send_cached(self.n_layers - 1);
+        }
+    }
+
+    /// Moves to `layer` if its group of pictures is here.
+    fn send_cached(&mut self, layer: u8) -> bool {
+        let mut gop = self.room.gop.lock().unwrap().get(layer as usize).cloned().unwrap_or_default();
         if !gop.first().is_some_and(|k| k.h.key) {
-            return;
+            return false;
         }
         gop.sort_by_key(|p| p.h.seq);
         self.cancel_inflight();
-        self.cur = Some(self.target);
+        self.cur = Some(layer);
         for p in gop {
             self.send(p);
         }
+        true
     }
 
     fn apply_manual(&mut self) {
@@ -637,6 +767,13 @@ impl Fwd {
     }
 }
 
+impl Drop for Fwd {
+    fn drop(&mut self) {
+        self.n_layers = 0;
+        self.declare();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,7 +791,8 @@ mod tests {
         config.quic_config_mut().transport_config(Arc::new(transport()));
         let endpoint = Endpoint::server(config).unwrap();
         let port = endpoint.local_addr().unwrap().port();
-        let state = Arc::new(State { token: "t".into(), rooms: Mutex::default() });
+        let linger = Duration::from_millis(200);
+        let state = Arc::new(State { token: "t".into(), linger, rooms: Mutex::default() });
         let st = state.clone();
         tokio::spawn(async move {
             loop {
@@ -669,16 +807,29 @@ mod tests {
         Endpoint::client(config).unwrap().connect(format!("https://127.0.0.1:{port}/{path}")).await.unwrap()
     }
 
-    /// Connects a streamer announcing two layers and waits until the room is live.
-    async fn publish(st: &State, port: u16, hash: &Sha256Digest) -> (Connection, SendStream) {
+    /// Connects a streamer announcing these layers and waits until the room is live.
+    async fn publish(
+        st: &State,
+        port: u16,
+        hash: &Sha256Digest,
+        heights: &[u32],
+        pausable: bool,
+    ) -> (Connection, SendStream, RecvStream) {
         let conn = dial(port, hash, "pub/r?token=t").await;
-        let (mut ctl, _) = conn.open_bi().await.unwrap().await.unwrap();
+        let (mut ctl, from_relay) = conn.open_bi().await.unwrap().await.unwrap();
         let layer = |height| LayerInfo { codec: "avc1.640028".into(), width: height * 16 / 9, height, fps: 60, kbps: height };
-        let init = StreamInit { layers: vec![layer(1080), layer(480)], audio: false, buffer_ms: 0 };
-        ctl.write_all(&frame_json(&PubHello { password: None, listed: false, init })).await.unwrap();
+        let init = StreamInit { layers: heights.iter().map(|h| layer(*h)).collect(), audio: false, buffer_ms: 0 };
+        let hello = PubHello { password: None, listed: false, pausable, init };
+        ctl.write_all(&frame_json(&hello)).await.unwrap();
         let room = st.room("r");
         tokio::time::timeout(WAIT, room.init.subscribe().wait_for(Option::is_some)).await.unwrap().unwrap();
-        (conn, ctl)
+        (conn, ctl, from_relay)
+    }
+
+    /// Reads what the relay asks the streamer to upload until it asks for `layers`.
+    async fn asked(from_relay: &mut RecvStream, layers: &[bool]) {
+        let find = async { while read_json::<Upload>(from_relay).await.unwrap().layers != layers {} };
+        tokio::time::timeout(WAIT, find).await.unwrap_or_else(|_| panic!("never asked for {layers:?}"));
     }
 
     /// Sends one frame and returns its wire bytes once the relay has taken it in.
@@ -697,11 +848,15 @@ mod tests {
 
     /// Joins as a viewer; returns once the relay is forwarding to it.
     async fn watch(port: u16, hash: &Sha256Digest) -> (Connection, SendStream, RecvStream) {
+        join(port, hash, serde_json::json!({ "password": "" })).await
+    }
+
+    async fn join(port: u16, hash: &Sha256Digest, hello: serde_json::Value) -> (Connection, SendStream, RecvStream) {
         let conn = dial(port, hash, "watch/r").await;
         let (mut send, mut recv) = tokio::time::timeout(WAIT, conn.accept_bi()).await.unwrap().unwrap();
-        send.write_all(&frame_json(&serde_json::json!({ "password": "" }))).await.unwrap();
+        send.write_all(&frame_json(&hello)).await.unwrap();
         let init: Option<StreamInit> = tokio::time::timeout(WAIT, read_json(&mut recv)).await.unwrap().unwrap();
-        assert_eq!(init.unwrap().layers.len(), 2);
+        assert!(init.is_some());
         (conn, send, recv)
     }
 
@@ -719,7 +874,7 @@ mod tests {
     #[tokio::test]
     async fn one_upload_reaches_every_viewer_byte_for_byte() {
         let (st, port, hash) = relay();
-        let (cam, _ctl) = publish(&st, port, &hash).await;
+        let (cam, _ctl, _from_relay) = publish(&st, port, &hash, &[1080, 480], false).await;
         // Automatic viewers start one step below the best layer.
         let mut viewers = Vec::new();
         for _ in 0..3 {
@@ -738,7 +893,7 @@ mod tests {
     #[tokio::test]
     async fn delta_that_overtakes_its_keyframe_is_not_lost() {
         let (st, port, hash) = relay();
-        let (cam, _ctl) = publish(&st, port, &hash).await;
+        let (cam, _ctl, _from_relay) = publish(&st, port, &hash, &[1080, 480], false).await;
         let (early_bird, ..) = watch(port, &hash).await;
         // First keyframe of the stream: the viewer is waiting for it.
         let delta = send_frame(&st, &cam, 1, false, 1).await;
@@ -752,6 +907,35 @@ mod tests {
         assert_eq!(receive(&late, 2).await, [key, delta]);
     }
 
+    #[tokio::test]
+    async fn only_the_layers_somebody_needs_are_uploaded() {
+        let (st, port, hash) = relay();
+        let (cam, _ctl, mut relay_says) = publish(&st, port, &hash, &[1080, 720, 480], true).await;
+        send_frame(&st, &cam, 1, true, 0).await;
+        // Nobody watches: only the smallest layer stays.
+        asked(&mut relay_says, &[false, false, true]).await;
+        let small = send_frame(&st, &cam, 2, true, 0).await;
+
+        // A newcomer wants the middle layer. It sees the small one at once, not the middle
+        // layer's picture from before the pause, and moves up at the next keyframe.
+        let (viewer, mut ctl, _from_relay) = watch(port, &hash).await;
+        asked(&mut relay_says, &[false, true, true]).await;
+        assert_eq!(receive(&viewer, 1).await, [small]);
+        let middle = send_frame(&st, &cam, 1, true, 5).await;
+        assert_eq!(receive(&viewer, 1).await, [middle]);
+
+        ctl.write_all(&frame_json(&serde_json::json!({ "layer": 0 }))).await.unwrap();
+        asked(&mut relay_says, &[true, true, true]).await;
+        viewer.close(VarInt::from_u32(0), b"");
+        asked(&mut relay_says, &[false, false, true]).await;
+
+        // A preview names the smallest layer on joining, and so wakes nothing else.
+        let small = send_frame(&st, &cam, 2, true, 7).await;
+        let (preview, ..) = join(port, &hash, serde_json::json!({ "password": "", "layer": 255 })).await;
+        assert_eq!(receive(&preview, 1).await, [small]);
+        assert_eq!(st.room("r").want.borrow()[..3], [0, 0, 1]);
+    }
+
     #[test]
     fn passcode_gate() {
         assert!(Access::default().allows("") && Access::default().allows("anything"));
@@ -762,7 +946,7 @@ mod tests {
 
     #[test]
     fn listing_shows_only_live_listed_rooms() {
-        let st = State { token: String::new(), rooms: Mutex::default() };
+        let st = State { token: String::new(), linger: LINGER, rooms: Mutex::default() };
         for (name, listed, live) in [("b", true, true), ("hidden", false, true), ("off", true, false), ("a", true, true)] {
             let r = st.room(name);
             let password = (name == "a").then(|| "x".to_string());
