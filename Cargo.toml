@@ -2,7 +2,7 @@
 name = "lynx"
 version = "0.1.0"
 edition = "2024"
-description = "Self-hosted low-latency screen streaming: Windows streamer, relay server, browser viewer"
+description = "Self-hosted low-latency screen streaming: Windows and macOS streamer, relay server, browser viewer"
 license = "MIT"
 repository = "https://github.com/InfinitySoftware-House/lynx"
 publish = false
@@ -23,8 +23,10 @@ wtransport = { version = "0.7.2", features = ["quinn"] }
 # Self-contained streamer: ffmpeg inside the exe. Build with package.ps1.
 bundle-ffmpeg = ["dep:liblzma"]
 
-[target."cfg(windows)".dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 cpal = "0.18.2"
+
+[target."cfg(windows)".dependencies]
 eframe = "0.35.0"
 liblzma = { version = "0.4.9", features = ["static"], optional = true }
 windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }

@@ -1,7 +1,7 @@
 # Lynx
 
 Self-hosted, low-latency screen sharing, up to 4K60, built for poor networks.
-One person streams from Windows, everyone else watches in the browser. The relay runs on your own
+One person streams from Windows (or, from the terminal, a Mac), everyone else watches in the browser. The relay runs on your own
 server.
 
 [Italiano](README.it.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
@@ -122,6 +122,31 @@ The result is `dist\lynx-stream.exe`, a single file with ffmpeg inside. It conta
 address and no token. The bundled ffmpeg is **GPLv3**: if you give the exe to others, you must
 comply with that license (license text and ffmpeg sources available).
 
+### Streaming from a Mac (experimental)
+
+Only a whole screen, only from the terminal, in H.264 on the hardware encoder (VideoToolbox).
+You need an Apple Silicon Mac and macOS 14.6 or later for the system sound.
+
+Install Rust with [rustup](https://rustup.rs) and ffmpeg with Homebrew, then build and run in
+the repository folder:
+
+```sh
+brew install ffmpeg
+```
+
+```sh
+cargo build --release --bin lynx-stream
+```
+
+```sh
+LYNX_TOKEN="<token>" target/release/lynx-stream --server https://stream.example.com:443 --room myroom
+```
+
+The first run asks for **screen recording** permission for your terminal (System Settings >
+Privacy & Security): grant it, then quit and reopen the terminal. macOS also asks before
+recording the system sound. The picture is sent at most 1920 pixels on its longer side, in three
+layers (source, 720p, 480p). `--window` and `--video-device` work on Windows only.
+
 ### 5. Go live
 
 Open `lynx-stream.exe`. In the **Server** section set the URL (`https://stream.example.com:443`)
@@ -151,7 +176,10 @@ Server bandwidth is roughly the bitrate of the watched layer × number of viewer
 
 ## Known limits
 
-- Streaming needs Windows and an NVIDIA or AMD GPU; watching needs Chrome or Edge.
+- Streaming needs Windows and an NVIDIA or AMD GPU, or an Apple Silicon Mac (screen only, no
+  window, H.264 only); watching needs Chrome or Edge.
+- On a Mac, an output device that also records (some USB headsets) cannot have its sound captured:
+  choose another with `--audio-device`.
 - Audio is everything the streamer PC plays, voice chats included: use headphones.
 - One publish token per server, shared by all its streamers.
 

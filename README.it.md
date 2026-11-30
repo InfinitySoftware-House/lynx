@@ -398,6 +398,30 @@ versione precedente.
 Cattura lo schermo intero (il gioco in fullscreen senza bordi o in finestra
 funziona; anche l'anteprima di una capture card per le console).
 
+## Streamer su Mac (sperimentale)
+
+Solo uno schermo intero, solo da terminale, in H.264 sull'encoder hardware (VideoToolbox).
+Serve un Mac con Apple Silicon e, per l'audio di sistema, macOS 14.6 o successivo.
+
+Installa Rust con [rustup](https://rustup.rs), poi nella cartella del progetto:
+
+```sh
+brew install ffmpeg
+cargo build --release --bin lynx-stream
+LYNX_TOKEN="<token>" target/release/lynx-stream --server https://stream.tuodominio.it:443 --room gta6
+```
+
+Al primo avvio concedi al terminale il permesso di **registrazione dello schermo** (Impostazioni
+di Sistema > Privacy e sicurezza), poi chiudilo e riaprilo; macOS chiede conferma anche per
+registrare l'audio di sistema.
+
+- L'immagine parte con il lato lungo di al massimo 1920 pixel, in tre layer (sorgente, 720p,
+  480p): lo scaling avviene sulla CPU e un M1 Pro non regge 60 fps con layer più grandi.
+- `--monitor N` sceglie lo schermo (0 = principale). `--window` e `--video-device` funzionano
+  solo su Windows.
+- Un dispositivo di uscita che registra anche (alcune cuffie USB) non si può catturare: scegline
+  un altro con `--audio-device`.
+
 ## Viewer
 
 `https://stream.tuodominio.it/?room=gta6` su Chrome o Edge (serve WebTransport + WebCodecs):

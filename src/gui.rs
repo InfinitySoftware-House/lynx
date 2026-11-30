@@ -27,7 +27,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::win::AudioDevice;
+use crate::app::AudioDevice;
 
 const MAX_MBPS: u32 = 80;
 const MAX_BUFFER_MS: u32 = 1000;
@@ -128,7 +128,7 @@ impl Default for Settings {
 impl Settings {
     /// Selects the window with the saved title, if one is open.
     fn find_window(&mut self) {
-        self.hwnd = crate::win::windows().into_iter().find(|w| w.title == self.window_title).map_or(0, |w| w.handle);
+        self.hwnd = crate::app::windows().into_iter().find(|w| w.title == self.window_title).map_or(0, |w| w.handle);
     }
 
     fn room_ok(&self) -> bool {
@@ -297,7 +297,7 @@ type Frame = Arc<Mutex<Option<egui::ColorImage>>>;
 
 /// Reads the streamer's raw preview until it stops. Always draining: a full pipe would stall ffmpeg.
 fn read_preview(mut out: impl Read, frame: &Frame, ctx: &egui::Context) {
-    let (w, h) = crate::win::PREVIEW;
+    let (w, h) = crate::app::PREVIEW;
     let mut buf = vec![0; w * h * 4];
     while out.read_exact(&mut buf).is_ok() {
         *frame.lock().unwrap() = Some(egui::ColorImage::from_rgba_premultiplied([w, h], &buf));
@@ -738,7 +738,7 @@ fn window_picker(ui: &mut egui::Ui, s: &mut Settings) {
         .truncate()
         .show_ui(ui, |ui| {
             // Listed while the menu is open, so windows opened after Lynx show up too.
-            for w in crate::win::windows() {
+            for w in crate::app::windows() {
                 if ui.selectable_label(s.hwnd == w.handle, &w.title).clicked() {
                     s.hwnd = w.handle;
                     s.window_title = w.title;
@@ -768,7 +768,7 @@ impl Videos {
         }
         let (list, ffmpeg, ctx) = (self.0.clone(), ffmpeg.to_string(), ctx.clone());
         std::thread::spawn(move || {
-            let found = crate::win::video_devices(&ffmpeg).map_err(|e| format!("{e:#}"));
+            let found = crate::app::video_devices(&ffmpeg).map_err(|e| format!("{e:#}"));
             *list.lock().unwrap() = VideoList { searching: false, found: Some(found) };
             ctx.request_repaint();
         });
@@ -839,7 +839,7 @@ fn audio_picker(ui: &mut egui::Ui, s: &mut Settings, devices: &mut Vec<AudioDevi
         .on_hover_text("Uscita: tutto ciò che si sente da quel dispositivo. Ingresso: microfono o linea.")
         .labelled_by(id);
     if menu.clicked() {
-        *devices = crate::win::audio_devices();
+        *devices = crate::app::audio_devices();
     }
 }
 
@@ -1049,8 +1049,8 @@ fn window() -> Result<()> {
         .unwrap_or_default();
     // Preselect the window shared last time.
     s.find_window();
-    let screens = crate::win::monitors().iter().enumerate().map(|(i, m)| format!("[{i}] {m}")).collect();
-    let devices = crate::win::audio_devices();
+    let screens = crate::app::monitors().iter().enumerate().map(|(i, m)| format!("[{i}] {m}")).collect();
+    let devices = crate::app::audio_devices();
     let app = App {
         s,
         screens,
@@ -1119,7 +1119,7 @@ mod tests {
         assert!(args.iter().all(|a| !a.contains("tok") && !a.contains("pw")), "secret on command line");
         assert!(!args.iter().any(|a| a == "--preview" || a == "--hear"), "devices only");
         let line = ["lynx-stream".to_string(), "--token=tok".into()].into_iter().chain(args);
-        let parsed = crate::win::Args::try_parse_from(line).unwrap();
+        let parsed = crate::app::Args::try_parse_from(line).unwrap();
         assert_eq!(parsed.server, "https://h:1");
         assert_eq!(parsed.max_kbps, None, "auto sends no limit");
         assert_eq!(parsed.buffer_ms, 150);
@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(one.problem(), None);
         let args = one.command(Path::new("x"));
         let line = ["x".into(), "--token=tok".into()].into_iter().chain(args.get_args().map(|a| a.to_os_string()));
-        assert_eq!(crate::win::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap().hwnd, Some(42));
+        assert_eq!(crate::app::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap().hwnd, Some(42));
         assert!(!args.get_args().any(|a| a.to_str().unwrap().starts_with("--monitor")));
         let cam = Settings { share_device: true, ..ready() };
         assert!(cam.problem().is_some(), "no device chosen yet");
@@ -1141,7 +1141,7 @@ mod tests {
         assert_eq!(cam.problem(), None);
         let cmd = cam.command(Path::new("x"));
         let line = ["x".into(), "--token=tok".into()].into_iter().chain(cmd.get_args().map(|a| a.to_os_string()));
-        let parsed = crate::win::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap();
+        let parsed = crate::app::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap();
         assert_eq!((parsed.video_device.as_deref(), parsed.hwnd), (Some("@device_a"), None));
         assert!(parsed.preview && parsed.hear);
         let quiet = Settings { audio: false, video_device: "d".into(), share_device: true, ..ready() };

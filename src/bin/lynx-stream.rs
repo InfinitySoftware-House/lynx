@@ -1,15 +1,17 @@
-//! Lynx streamer (Windows): GPU desktop capture -> hardware encoder -> QUIC to the relay.
+//! Lynx streamer (Windows, macOS): desktop capture -> hardware encoder -> QUIC to the relay.
 //!
-//! Video path: `gfxcapture` (Windows Graphics Capture,
+//! Windows video path: `gfxcapture` (Windows Graphics Capture,
 //! frames stay on the GPU, lower simulcast layers scaled on the GPU) feeds the hardware
 //! encoder directly, one ffmpeg per layer, read from its stdout as IVF (AV1: zero-latency
 //! framing) or Annex B (H.264).
-//! Audio: WASAPI (cpal; loopback of a playback device, or a recording device) -> a second ffmpeg
-//! (Opus 10 ms) -> QUIC datagrams.
+//! macOS video path (screen only): `avfoundation` -> CPU scaling -> VideoToolbox H.264, one ffmpeg
+//! for all layers, each read as Annex B from a Unix socket. No settings window.
+//! Audio: cpal (WASAPI or Core Audio; loopback of a playback device, or a recording device) -> a
+//! second ffmpeg (Opus 10 ms) -> QUIC datagrams.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
-    eprintln!("lynx-stream only runs on Windows (Windows Graphics Capture + WASAPI).");
+    eprintln!("lynx-stream only runs on Windows and macOS.");
     std::process::exit(1);
 }
 
@@ -19,12 +21,21 @@ fn main() -> anyhow::Result<()> {
     if std::env::args_os().len() == 1 {
         return gui::run();
     }
-    win::main()
+    app::main()
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> anyhow::Result<()> {
+    app::main()
 }
 
 #[cfg(windows)]
 #[path = "../gui.rs"]
 mod gui;
+
+#[cfg(target_os = "macos")]
+#[path = "../mac.rs"]
+mod mac;
 
 /// Answer to the screen prompt: empty = screen 0 (primary), else an index below `n`.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -47,11 +58,31 @@ fn find_title(titles: &[&str], query: &str) -> Option<usize> {
     only(&|t| t == q).or_else(|| only(&|t| t.contains(&q))).filter(|_| !q.is_empty())
 }
 
-/// Frame size in ffmpeg's description of the captured stream.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn captured_size(log: &str) -> Option<(u32, u32)> {
-    let line = log.lines().find(|l| l.contains("Video: wrapped_avframe"))?;
-    line.split([' ', ',']).filter_map(|t| t.split_once('x')).find_map(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+/// Frame size in ffmpeg's description of the captured stream, whose format starts with `video`.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn captured_size(log: &str, video: &str) -> Option<(u32, u32)> {
+    let line = log.lines().find(|l| l.split_once("Video: ").is_some_and(|(_, f)| f.starts_with(video)))?;
+    line.split([' ', ',']).filter_map(|t| t.split_once('x')).find_map(|(w, h)| {
+        // A pixel format tag such as `0x3231564E` is not a size.
+        Some((w.parse().ok().filter(|&w| w > 0)?, h.parse().ok()?))
+    })
+}
+
+/// Number of screens in the output of `ffmpeg -list_devices true -f avfoundation`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn avf_screens(log: &str) -> usize {
+    log.lines().filter(|l| l.contains("] Capture screen ")).count()
+}
+
+/// Size a Mac screen is sent at: its shape, no side longer than 1920, even sides.
+// shortcut: layers are scaled on the CPU and the M1 Pro encoder reaches about 42 fps with a
+// 3024x1964 layer among four; 1920 wide with two lower layers reaches about 90. Offer larger
+// sizes once scaling and encoding keep up (scale_vt, or a newer chip).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_size(w: u32, h: u32) -> (u32, u32) {
+    let k = (1920.0 / w.max(h) as f64).min(1.0);
+    let even = |v: u32| (v as f64 * k).round() as u32 & !1;
+    (even(w), even(h))
 }
 
 /// A DirectShow video device: webcam, capture card, virtual camera.
@@ -287,8 +318,26 @@ mod tests {
     #[test]
     fn reads_the_captured_size() {
         let log = "Input #0\n  Stream #0:0: Video: wrapped_avframe, d3d11(pc, gbr/bt709), 902x550, q=2-31, 200 kb/s\n";
-        assert_eq!(captured_size(log), Some((902, 550)));
-        assert_eq!(captured_size("Error opening input"), None);
+        assert_eq!(captured_size(log, "wrapped_avframe"), Some((902, 550)));
+        assert_eq!(captured_size("Error opening input", "wrapped_avframe"), None);
+        let mac = "  Stream #0:0: Video: rawvideo (NV12 / 0x3231564E), nv12, 3024x1964, 1000k tbr\n";
+        assert_eq!(captured_size(mac, "rawvideo"), Some((3024, 1964)));
+    }
+
+    #[test]
+    fn mac_screens_are_counted() {
+        let log = "[AVFoundation indev @ 0x1] [0] FaceTime HD Camera\n[AVFoundation indev @ 0x1] [1] Capture screen 0\n\
+                   [AVFoundation indev @ 0x1] [2] Capture screen 1\n";
+        assert_eq!(avf_screens(log), 2);
+        assert_eq!(avf_screens("Input/output error"), 0);
+    }
+
+    #[test]
+    fn mac_screen_is_sent_at_most_1920_long() {
+        assert_eq!(mac_size(3024, 1964), (1920, 1246));
+        assert_eq!(mac_size(5120, 2880), (1920, 1080));
+        assert_eq!(mac_size(1440, 2560), (1080, 1920));
+        assert_eq!(mac_size(1511, 983), (1510, 982));
     }
 
     #[test]
@@ -359,13 +408,12 @@ mod tests {
     }
 }
 
-#[cfg(windows)]
-mod win {
+#[cfg(any(windows, target_os = "macos"))]
+mod app {
     use super::*;
     use std::{
         collections::VecDeque,
-        io::{IsTerminal, Write},
-        os::windows::process::CommandExt,
+        io::Write,
         process::Stdio,
         sync::Arc,
         time::{Duration, Instant},
@@ -377,12 +425,16 @@ mod win {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use lynx::{Header, KIND_AUDIO, KIND_VIDEO, LayerInfo, MAX_FRAME, PubHello, StreamInit, frame_json};
     use tokio::{
-        io::{AsyncReadExt, BufReader},
-        net::windows::named_pipe::ServerOptions,
+        io::{AsyncRead, AsyncReadExt, BufReader},
         process::Command,
         sync::{mpsc, watch},
         task::JoinHandle,
     };
+    #[cfg(windows)]
+    use std::{io::IsTerminal, os::windows::process::CommandExt};
+    #[cfg(windows)]
+    use tokio::net::windows::named_pipe::ServerOptions;
+    #[cfg(windows)]
     use windows_sys::Win32::{
         System::Threading::CREATE_NO_WINDOW,
         Foundation::{HWND, LPARAM, RECT},
@@ -399,8 +451,24 @@ mod win {
     };
     use wtransport::{ClientConfig, Connection, Endpoint, VarInt, quinn, tls::Sha256Digest};
 
+    #[cfg(windows)]
+    const CODECS: [&str; 2] = ["av1", "h264"];
+    #[cfg(windows)]
+    const ENCODERS: [&str; 2] = ["nvenc", "amf"];
+    // No Mac has an AV1 hardware encoder.
+    #[cfg(target_os = "macos")]
+    const CODECS: [&str; 1] = ["h264"];
+    #[cfg(target_os = "macos")]
+    const ENCODERS: [&str; 1] = ["videotoolbox"];
+
+    #[cfg(windows)]
+    const DEFAULT_LAYERS: &str = "source,1080:10000,720:4000,480:1500";
+    // One layer fewer: see `mac_size`.
+    #[cfg(target_os = "macos")]
+    const DEFAULT_LAYERS: &str = "source,720:4000,480:1500";
+
     #[derive(Parser)]
-    #[command(about = "Lynx streamer: share your screen into a Lynx room. Without arguments: settings window")]
+    #[command(about = "Lynx streamer: share your screen into a Lynx room. On Windows, without arguments: settings window")]
     pub(crate) struct Args {
         /// Relay URL, e.g. https://stream.example.com:4433.
         // The port is the relay's: video goes over UDP straight to it, not through a web proxy.
@@ -424,6 +492,7 @@ mod win {
         #[arg(long)]
         monitor: Option<usize>,
         /// Share one window instead of a screen: its title, or a part only that window has.
+        /// Windows only.
         #[arg(long, conflicts_with = "monitor")]
         window: Option<String>,
         /// Same, by window handle: how the settings window passes its choice.
@@ -433,14 +502,16 @@ mod win {
         fps: u32,
         /// Simulcast layers, best first: `source[:kbps]` then `height:kbps` entries.
         /// Layers not smaller than the source are skipped.
-        #[arg(long, default_value = "source,1080:10000,720:4000,480:1500")]
+        #[arg(long, default_value = DEFAULT_LAYERS)]
         layers: String,
         /// Highest bitrate (kbps) of the full-resolution layer. Replaces the `source` bitrate of --layers.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1000..=80000))]
         pub(crate) max_kbps: Option<u32>,
-        #[arg(long, value_parser = ["av1", "h264"], default_value = "av1")]
+        /// Windows: av1 (default) or h264. macOS: h264.
+        #[arg(long, value_parser = CODECS, default_value = CODECS[0])]
         codec: String,
-        #[arg(long, value_parser = ["nvenc", "amf"], default_value = "nvenc")]
+        /// Windows: nvenc (default) or amf. macOS: videotoolbox.
+        #[arg(long, value_parser = ENCODERS, default_value = ENCODERS[0])]
         encoder: String,
         /// NVENC preset p1 (fastest) .. p7 (best). `auto`: p7 up to 1440p, p5 above (GPU time).
         #[arg(long, default_value = "auto")]
@@ -449,7 +520,7 @@ mod win {
         #[arg(long, default_value_t = 150, value_parser = clap::value_parser!(u32).range(0..=1000))]
         pub(crate) buffer_ms: u32,
         /// Share a video device (webcam, capture card, virtual camera) instead of a screen:
-        /// part of its name.
+        /// part of its name. Windows only.
         #[arg(long, conflicts_with_all = ["monitor", "window", "hwnd"])]
         pub(crate) video_device: Option<String>,
         /// Hear the shared recording device (e.g. a capture card) on the default playback device.
@@ -477,7 +548,7 @@ mod win {
     }
 
     /// The ffmpeg shipped inside the exe: unpacked on first start, then reused.
-    #[cfg(feature = "bundle-ffmpeg")]
+    #[cfg(all(windows, feature = "bundle-ffmpeg"))]
     fn bundled_ffmpeg() -> Result<String> {
         const XZ: &[u8] = include_bytes!("../../vendor/ffmpeg.exe.xz");
         let local = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA not set")?;
@@ -485,7 +556,7 @@ mod win {
         path.into_os_string().into_string().map_err(|p| anyhow::anyhow!("path is not unicode: {p:?}"))
     }
 
-    #[cfg(feature = "bundle-ffmpeg")]
+    #[cfg(all(windows, feature = "bundle-ffmpeg"))]
     fn unpack(xz: &[u8], dir: &std::path::Path) -> Result<std::path::PathBuf> {
         use std::hash::Hasher;
         // The name follows the content, so an updated exe unpacks its own ffmpeg.
@@ -510,7 +581,7 @@ mod win {
         Ok(path)
     }
 
-    #[cfg(all(test, feature = "bundle-ffmpeg"))]
+    #[cfg(all(test, windows, feature = "bundle-ffmpeg"))]
     #[test]
     fn unpacks_once_and_rejects_corruption() {
         let dir = std::env::temp_dir().join(format!("lynx-unpack-{}", std::process::id()));
@@ -539,9 +610,10 @@ mod win {
     const PREVIEW_FPS: u32 = 30;
 
     /// The screen is captured at this multiple of the target fps, then thinned out.
+    #[cfg(windows)]
     const OVERSAMPLE: u32 = 4;
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     #[test]
     fn encoder_gets_rates_scaled_for_the_capture_rate() {
         let args = |extra: &str| {
@@ -573,29 +645,11 @@ mod win {
     #[tokio::main]
     pub async fn main() -> Result<()> {
         let mut a = Args::parse();
-        #[cfg(feature = "bundle-ffmpeg")]
+        #[cfg(all(windows, feature = "bundle-ffmpeg"))]
         if a.ffmpeg == "ffmpeg" {
             a.ffmpeg = bundled_ffmpeg().context("unpacking ffmpeg")?;
         }
-        let (capture, sw, sh, fps) = if let Some(query) = &a.video_device {
-            let (device, mode) = choose_device(&a.ffmpeg, query, a.fps)?;
-            // Encoders need even sizes; the filter scales an odd one by that single pixel.
-            let (w, h) = (mode.width & !1, mode.height & !1);
-            if w < MIN_WIDTH || h < MIN_HEIGHT {
-                bail!("video device picture too small ({w}x{h})");
-            }
-            let fps = (mode.max_fps.min(a.fps as f64).round() as u32).max(1);
-            (Capture::Device(device, mode), w, h, fps)
-        } else if let Some(h) = choose_window(&a)? {
-            let (w, height) = window_size(&a.ffmpeg, h).await?;
-            if w < MIN_WIDTH || height < MIN_HEIGHT {
-                bail!("window too small ({w}x{height}), the encoder needs at least {MIN_WIDTH}x{MIN_HEIGHT}");
-            }
-            (Capture::Gpu(Source::Window(h)), w, height, a.fps)
-        } else {
-            let screen = choose_monitor(a.monitor)?;
-            (Capture::Gpu(Source::Monitor(screen.handle)), screen.width, screen.height, a.fps)
-        };
+        let (capture, sw, sh, fps) = select_capture(&a).await?;
         if a.preset == "auto" {
             a.preset = if sh > 1440 { "p5" } else { "p7" }.into();
         }
@@ -632,11 +686,15 @@ mod win {
         let (tx, rx) = mpsc::channel::<Msg>(512);
         let start = Instant::now();
         let mut dead = match &capture {
+            #[cfg(windows)]
             Capture::Gpu(source) => spawn_video(&a, *source, &layers, start, tx.clone()).await?,
+            #[cfg(windows)]
             Capture::Device(device, mode) => {
                 let input = device_input(device, mode, a.fps);
                 spawn_device(&a, input, &layers, start, tx.clone())?
             }
+            #[cfg(target_os = "macos")]
+            Capture::Screen(i) => spawn_device(&a, mac::screen_input(*i, a.fps), &layers, start, tx.clone())?,
         };
         let audio = if a.no_audio {
             None
@@ -664,9 +722,11 @@ mod win {
             r = network(&a, PubHello { password: a.password.clone(), listed: a.listed, init }, rx) => r,
             Some(why) = dead.recv() => match capture {
                 // SAFETY: IsWindow accepts any value.
+                #[cfg(windows)]
                 Capture::Gpu(Source::Window(h)) if unsafe { IsWindow(h as usize as HWND) } == 0 => {
                     Err(anyhow::anyhow!("the shared window was closed"))
                 }
+                #[cfg(windows)]
                 Capture::Device(d, _) => {
                     Err(anyhow::anyhow!("'{}' stopped: unplugged, or used by another program? ({why})", d.name))
                 }
@@ -682,6 +742,45 @@ mod win {
         r
     }
 
+    /// What to share, its picture size and its frame rate.
+    #[cfg(windows)]
+    async fn select_capture(a: &Args) -> Result<(Capture, u32, u32, u32)> {
+        if let Some(query) = &a.video_device {
+            let (device, mode) = choose_device(&a.ffmpeg, query, a.fps)?;
+            // Encoders need even sizes; the filter scales an odd one by that single pixel.
+            let (w, h) = (mode.width & !1, mode.height & !1);
+            if w < MIN_WIDTH || h < MIN_HEIGHT {
+                bail!("video device picture too small ({w}x{h})");
+            }
+            let fps = (mode.max_fps.min(a.fps as f64).round() as u32).max(1);
+            Ok((Capture::Device(device, mode), w, h, fps))
+        } else if let Some(h) = choose_window(a)? {
+            let (w, height) = window_size(&a.ffmpeg, h).await?;
+            if w < MIN_WIDTH || height < MIN_HEIGHT {
+                bail!("window too small ({w}x{height}), the encoder needs at least {MIN_WIDTH}x{MIN_HEIGHT}");
+            }
+            Ok((Capture::Gpu(Source::Window(h)), w, height, a.fps))
+        } else {
+            let screen = choose_monitor(a.monitor)?;
+            Ok((Capture::Gpu(Source::Monitor(screen.handle)), screen.width, screen.height, a.fps))
+        }
+    }
+
+    /// What to share, its picture size and its frame rate.
+    #[cfg(target_os = "macos")]
+    async fn select_capture(a: &Args) -> Result<(Capture, u32, u32, u32)> {
+        if a.window.is_some() || a.hwnd.is_some() || a.video_device.is_some() {
+            bail!("--window and --video-device work on Windows only: on a Mac only a screen can be shared");
+        }
+        let (screen, w, h) = mac::choose_screen(&a.ffmpeg, a.monitor).await?;
+        let (w, h) = mac_size(w, h);
+        if w < MIN_WIDTH || h < MIN_HEIGHT {
+            bail!("screen too small ({w}x{h})");
+        }
+        Ok((Capture::Screen(screen), w, h, a.fps))
+    }
+
+    #[cfg(windows)]
     pub(crate) struct Monitor {
         handle: u64,
         name: String,
@@ -693,6 +792,7 @@ mod win {
         primary: bool,
     }
 
+    #[cfg(windows)]
     impl std::fmt::Display for Monitor {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             let primary = if self.primary { ", primary" } else { "" };
@@ -700,6 +800,7 @@ mod win {
         }
     }
 
+    #[cfg(windows)]
     /// Active screens, primary first, then left to right.
     pub(crate) fn monitors() -> Vec<Monitor> {
         unsafe extern "system" fn add(h: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> windows_sys::core::BOOL {
@@ -737,6 +838,7 @@ mod win {
         out
     }
 
+    #[cfg(windows)]
     /// `--monitor` if given, else ask on the terminal when there is a choice, else the primary.
     fn choose_monitor(wanted: Option<usize>) -> Result<Monitor> {
         let mut all = monitors();
@@ -764,11 +866,13 @@ mod win {
         Ok(m)
     }
 
+    #[cfg(windows)]
     pub(crate) struct Window {
         pub(crate) handle: u64,
         pub(crate) title: String,
     }
 
+    #[cfg(windows)]
     /// The windows a user would recognise on the taskbar, front to back. Minimized ones are
     /// left out: Windows produces no picture for them.
     pub(crate) fn windows() -> Vec<Window> {
@@ -809,6 +913,7 @@ mod win {
         out
     }
 
+    #[cfg(windows)]
     /// The window asked for with `--window` or `--hwnd`; `None` means a screen is shared.
     fn choose_window(a: &Args) -> Result<Option<u64>> {
         if a.window.is_none() && a.hwnd.is_none() {
@@ -829,6 +934,7 @@ mod win {
         Ok(Some(w.handle))
     }
 
+    #[cfg(windows)]
     /// The size ffmpeg captures a window at: its content, rounded down to even numbers.
     async fn window_size(ffmpeg: &str, hwnd: u64) -> Result<(u32, u32)> {
         let probe = Command::new(ffmpeg)
@@ -841,7 +947,7 @@ mod win {
             .await
             .context("the window shows no picture: is it minimized?")?
             .context("running ffmpeg (is it installed and in PATH?)")?;
-        captured_size(&String::from_utf8_lossy(&out.stderr)).context("this window cannot be captured")
+        captured_size(&String::from_utf8_lossy(&out.stderr), "wrapped_avframe").context("this window cannot be captured")
     }
 
     /// Smallest picture both hardware encoders accept.
@@ -850,10 +956,16 @@ mod win {
 
     /// What is being shared.
     enum Capture {
+        #[cfg(windows)]
         Gpu(Source),
+        #[cfg(windows)]
         Device(VideoDevice, Mode),
+        /// Index among the Mac's screens.
+        #[cfg(target_os = "macos")]
+        Screen(usize),
     }
 
+    #[cfg(windows)]
     /// ffmpeg's description of the video devices (`query` = None) or of one device's modes.
     fn dshow_query(ffmpeg: &str, device: Option<&str>) -> Result<String> {
         let (option, input) = match device {
@@ -869,6 +981,7 @@ mod win {
         Ok(String::from_utf8_lossy(&out.stderr).into_owned())
     }
 
+    #[cfg(windows)]
     /// Names and ids for the settings window; `ffmpeg` is its ffmpeg setting.
     pub(crate) fn video_devices(ffmpeg: &str) -> Result<Vec<(String, String)>> {
         #[cfg(feature = "bundle-ffmpeg")]
@@ -878,6 +991,7 @@ mod win {
         Ok(dshow_devices(&dshow_query(ffmpeg, None)?).into_iter().map(|d| (d.id, d.name)).collect())
     }
 
+    #[cfg(windows)]
     /// The device meant by `--video-device` (its id, or a part of its name) and the mode to use.
     fn choose_device(ffmpeg: &str, query: &str, want_fps: u32) -> Result<(VideoDevice, Mode)> {
         let mut all = dshow_devices(&dshow_query(ffmpeg, None)?);
@@ -896,6 +1010,7 @@ mod win {
         Ok((device, mode))
     }
 
+    #[cfg(windows)]
     /// ffmpeg input options opening `device` in `mode`.
     fn device_input(device: &VideoDevice, mode: &Mode, want_fps: u32) -> Vec<String> {
         let fps = mode.max_fps.min(want_fps as f64);
@@ -918,6 +1033,8 @@ mod win {
         let mut graph = format!("[0:v]setpts=PTS-STARTPTS,split={n}{split}");
         for (i, l) in layers.iter().enumerate() {
             // Webcam MJPEG is full range: convert to the video range the other sources use.
+            // Planar output also for a Mac's NV12 screen: ffmpeg 7.1 loses the colour when this
+            // filter goes from NV12 to NV12 at the same size.
             let (w, h) = (l.width, l.height);
             graph += &format!(";[s{i}]scale={w}:{h}:flags=bicubic:out_range=tv,format=yuv420p[v{i}]");
         }
@@ -928,6 +1045,27 @@ mod win {
         }
         graph
     }
+
+    /// A pipe ffmpeg writes one layer to: the output to give it, and the reading end once it
+    /// has connected.
+    #[cfg(windows)]
+    fn layer_pipe(name: &str) -> Result<(String, impl Future<Output = std::io::Result<impl AsyncRead + Unpin + Send + use<>>> + use<>)> {
+        let pipe = format!(r"\\.\pipe\{name}");
+        let server = ServerOptions::new()
+            .first_pipe_instance(true) // nobody else may own the name already
+            .access_outbound(false)
+            .in_buffer_size(1 << 20)
+            .create(&pipe)
+            .context("creating a pipe")?;
+        let connected = async move {
+            server.connect().await?;
+            Ok(server)
+        };
+        Ok((pipe, connected))
+    }
+
+    #[cfg(target_os = "macos")]
+    use mac::layer_pipe;
 
     /// One ffmpeg for all layers (a device can only be opened once), each layer coming back
     /// through a pipe of its own.
@@ -945,21 +1083,12 @@ mod win {
             .args(input)
             .args(["-filter_complex", &device_graph(layers, a.preview)]);
         for (i, l) in layers.iter().enumerate() {
-            let pipe = format!(r"\\.\pipe\lynx-{}-{run}-{i}", std::process::id());
-            let server = ServerOptions::new()
-                .first_pipe_instance(true) // nobody else may own the name already
-                .access_outbound(false)
-                .in_buffer_size(1 << 20)
-                .create(&pipe)
-                .context("creating a pipe")?;
+            let (pipe, server) = layer_pipe(&format!("lynx-{}-{run}-{i}", std::process::id()))?;
             // The device delivers at the rate ffmpeg is told: no oversampling to compensate.
             cmd.args(["-map", &format!("[v{i}]")]).args(encoder_args(a, l.kbps, 1)).arg(&pipe);
             let (tx, h264) = (tx.clone(), a.codec == "h264");
             tokio::spawn(async move {
-                let read = async {
-                    server.connect().await?;
-                    read_layer(server, i as u8, h264, start, tx).await
-                };
+                let read = async { read_layer(server.await?, i as u8, h264, start, tx).await };
                 if let Err(e) = read.await {
                     eprintln!("layer {i} reader stopped: {e:#}");
                 }
@@ -978,14 +1107,14 @@ mod win {
         Ok(dead_rx)
     }
 
-    /// Runs the real multi-layer pipeline on a generated picture. Needs ffmpeg and an NVIDIA GPU:
-    /// `cargo test -- --ignored`.
+    /// Runs the real multi-layer pipeline on a generated picture. Needs ffmpeg and an NVIDIA GPU
+    /// or a Mac: `cargo test -- --ignored`.
     #[cfg(test)]
     #[tokio::test]
     #[ignore]
     async fn one_input_feeds_every_layer_through_pipes() {
         let a = Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--preset=p5"]).unwrap();
-        let layers = plan_layers(&a.layers, 1280, 720, "av1").unwrap();
+        let layers = plan_layers(&a.layers, 1280, 720, &a.codec).unwrap();
         assert!(layers.len() > 1);
         let input = ["-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=3"].map(String::from).to_vec();
         let (tx, mut rx) = mpsc::channel(512);
@@ -997,11 +1126,30 @@ mod win {
             first_is_key[layer as usize].get_or_insert(key);
         }
         assert!(dead.recv().await.unwrap().contains("exited"));
-        assert!(frames.iter().all(|&n| n == 90), "{frames:?}");
+        // Annex B has no frame lengths: the last H.264 frame waits for a delimiter that never comes.
+        let expected = if a.codec == "h264" { 89 } else { 90 };
+        assert!(frames.iter().all(|&n| n == expected), "{frames:?}");
         assert!(first_is_key.iter().all(|&k| k == Some(true)));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn videotoolbox_command_pieces() {
+        let a = Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h"]).unwrap();
+        assert_eq!((a.codec.as_str(), a.encoder.as_str()), ("h264", "videotoolbox"));
+        assert_eq!(a.layers, "source,720:4000,480:1500");
+        let args = encoder_args(&a, 12_000, 1).join(" ");
+        assert!(args.starts_with("-c:v h264_videotoolbox -b:v 12000k -maxrate 12000k"), "{args}");
+        assert!(args.contains("-flags +low_delay") && args.contains("-bsf:v h264_metadata=aud=insert -f h264"), "{args}");
+        assert!(!args.contains("-aud 1") && !args.contains("-preset"), "{args}");
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--codec=av1"]).is_err());
+        let g = device_graph(&[Layer { width: 640, height: 360, kbps: 1 }], false);
+        assert!(g.ends_with("out_range=tv,format=yuv420p[v0]"), "{g}");
+        let input = mac::screen_input(1, 30).join(" ");
+        assert!(input.ends_with("-framerate 30 -capture_cursor 1 -pixel_format nv12 -i Capture screen 1:none"), "{input}");
+    }
+
+    #[cfg(all(test, windows))]
     #[test]
     fn device_command_pieces() {
         let d = VideoDevice { id: "@device_a".into(), name: "Cam".into() };
@@ -1017,6 +1165,7 @@ mod win {
         assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--video-device=a", "--monitor=0"]).is_err());
     }
 
+    #[cfg(windows)]
     /// What ffmpeg captures.
     #[derive(Clone, Copy)]
     enum Source {
@@ -1024,6 +1173,7 @@ mod win {
         Window(u64),
     }
 
+    #[cfg(windows)]
     impl Source {
         /// `gfxcapture` options choosing the source and the size of layer `i`.
         fn options(self, i: usize, l: &Layer) -> String {
@@ -1038,7 +1188,7 @@ mod win {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     #[test]
     fn capture_options_and_layers_of_a_narrow_window() {
         let l = Layer { width: 640, height: 360, kbps: 1 };
@@ -1133,7 +1283,10 @@ mod win {
             kbps / 5,
             a.gop_sec.max(1)
         );
-        let vendor = if nvenc {
+        let vendor = if a.encoder == "videotoolbox" {
+            // low_delay selects VideoToolbox's low latency rate control (Apple Silicon).
+            "-profile:v high -realtime 1 -flags +low_delay".to_string()
+        } else if nvenc {
             // VBR at constant quality: when little moves, the few frames get the bits to stay sharp,
             // up to the maximum. cq scales differ: AV1 0-63, H.264 0-51.
             // forced-idr: forced keyframes must be real IDR/KEY frames (with sequence header), not intra-only.
@@ -1152,7 +1305,13 @@ mod win {
         };
         v.extend(common.split(' ').chain(vendor.split(' ')).map(String::from));
         if a.codec == "h264" {
-            v.extend(["-aud", "1", "-f", "h264"].map(String::from));
+            // The reader splits frames at access unit delimiters; VideoToolbox cannot add them.
+            if a.encoder == "videotoolbox" {
+                v.extend(["-bsf:v", "h264_metadata=aud=insert"].map(String::from));
+            } else {
+                v.extend(["-aud", "1"].map(String::from));
+            }
+            v.extend(["-f", "h264"].map(String::from));
         } else {
             v.extend(["-f", "ivf"].map(String::from));
         }
@@ -1163,6 +1322,7 @@ mod win {
         v
     }
 
+    #[cfg(windows)]
     /// One ffmpeg per layer: several Windows Graphics Capture sessions inside one process
     /// starve each other (measured: 7 fps instead of 60), separate processes do not.
     /// Returns a channel that fires when any of them exits.
@@ -1215,7 +1375,7 @@ mod win {
     }
 
     async fn read_layer(
-        out: impl tokio::io::AsyncRead + Unpin,
+        out: impl AsyncRead + Unpin,
         layer: u8,
         h264: bool,
         start: Instant,
@@ -1266,7 +1426,7 @@ mod win {
 
     #[derive(Clone)]
     pub(crate) struct AudioDevice {
-        /// Windows endpoint id: stays the same across restarts.
+        /// System id of the device: stays the same across restarts.
         pub(crate) id: String,
         pub(crate) name: String,
         /// Recording device (microphone, line in); otherwise playback, captured by loopback.
@@ -1351,7 +1511,7 @@ mod win {
         }
     }
 
-    /// WASAPI capture -> ffmpeg (Opus) -> Ogg packets -> datagrams.
+    /// Audio capture -> ffmpeg (Opus) -> Ogg packets -> datagrams.
     fn spawn_audio(
         a: &Args,
         wanted: Option<&AudioDevice>,
@@ -1365,6 +1525,10 @@ mod win {
         };
         // cpal records a playback device by loopback.
         let input = wanted.is_some_and(|w| w.input);
+        // On a Mac cpal records the microphone, not the playback, of a device that has both.
+        if cfg!(target_os = "macos") && !input && dev.supports_input() {
+            bail!("this output device also records, so its sound cannot be captured: pick another output");
+        }
         let cfg = if input { dev.default_input_config()? } else { dev.default_output_config()? };
         let (tag, bytes) = match cfg.sample_format() {
             cpal::SampleFormat::F32 => (3, 4),

@@ -9,14 +9,16 @@ first. Ideas to start from are in [TODO.md](TODO.md) (Italian).
 |---|---|
 | `src/lib.rs` | code shared by relay and streamer |
 | `src/bin/lynx-server.rs` | relay (Linux, also runs on Windows) |
-| `src/bin/lynx-stream.rs`, `src/gui.rs` | streamer and its window (Windows) |
+| `src/bin/lynx-stream.rs` | streamer (Windows and macOS) |
+| `src/gui.rs` | streamer window (Windows) |
+| `src/mac.rs` | macOS screen capture and pipes |
 | `static/index.html` | viewer page, embedded in the relay |
 | `deploy/` | Docker Compose files and deploy script |
 
 ## Build and test
 
 You need stable Rust (edition 2024). On Windows also the Visual Studio C++ Build Tools, and
-`ffmpeg` in `PATH` to actually stream.
+`ffmpeg` in `PATH` to actually stream. On macOS, `ffmpeg` from Homebrew is enough.
 
 ```sh
 cargo test
