@@ -32,6 +32,9 @@ The streaming app, **Lynx Studio**, and the viewer page are currently in Italian
 - **Audio** over QUIC datagrams, each packet also carrying the previous one. System sound and
   microphone are separate tracks, each with its own volume; the viewer mixes them.
 - **AV1** by default (10-bit on NVENC), H.264 as a fallback.
+- **FSR 1**, optional, on the viewer's side: when the picture is shown larger than it arrives, the
+  page can upscale and sharpen it on the viewer's GPU with AMD FidelityFX Super Resolution 1. Off
+  by default; the **FSR** button or `U` turns it on, and a slider sets the sharpness.
 
 ## Self-hosting
 
@@ -217,3 +220,5 @@ Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 [MIT](LICENSE): use, modify and redistribute as you like. ffmpeg, bundled by `package.ps1`, keeps
 its own license (GPLv3).
+The viewer page includes a port of AMD FidelityFX Super Resolution 1, © 2021 Advanced Micro
+Devices, Inc., under the MIT license reproduced in [static/index.html](static/index.html).

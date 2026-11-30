@@ -79,7 +79,9 @@
   /* The player takes all the height the info bar leaves. */
   #channel { height:100%; display:flex; flex-direction:column; }
   #player { position:relative; flex:1; min-height:240px; overflow:hidden; background:#000; }
-  #c { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block; }
+  #c, #fsr { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block; }
+  /* Covers #c with the same picture upscaled; clicks go through. */
+  #fsr { pointer-events:none; }
   #pipv { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
   .center { position:absolute; inset:0; display:grid; place-items:center; padding:16px; text-align:center; }
   .box { display:grid; justify-items:center; gap:12px; width:100%; max-width:320px; padding:24px; background:#1b1a18f2; border:1px solid var(--line); border-radius:16px; }
@@ -104,6 +106,9 @@
   #controls button[aria-pressed="true"] { background:#ffffff2e; color:var(--accent); }
   #controls option { background:var(--surface); }
   #controls .grow { flex:1; }
+  #controls #fsrbtn { width:auto; padding:0 8px; font:600 12px/1 var(--mono); }
+  #controls #fsrbtn:disabled { opacity:.4; cursor:default; }
+  #controls #sharp { width:72px; }
   input[type=range] { height:24px; padding:0; margin:0 8px 0 4px; width:96px; accent-color:var(--accent); background:transparent; border:0; }
   #player.idle { cursor:none; }
   /* Only keyboard focus keeps the controls up: a mouse click also focuses, and would pin them. */
@@ -134,6 +139,7 @@
   @media (max-width: 640px) {
     body { grid-template-columns:minmax(0, 1fr); grid-template-areas:"top" "main"; }
     #side { display:none; }
+    #controls #sharp { display:none; }
     #top { grid-template-columns:auto minmax(0, 1fr); gap:8px; padding:0 8px; }
     #home { padding:20px 16px; }
     #home h1 { margin-bottom:16px; font-size:22px; line-height:28px; }
@@ -192,6 +198,7 @@
   <article id="channel" hidden>
     <div id="player">
       <canvas id="c"></canvas>
+      <canvas id="fsr" hidden></canvas>
       <video id="pipv" muted playsinline tabindex="-1" aria-hidden="true"></video>
       <div id="msg" class="center" role="status" hidden><div class="box"><svg class="i" aria-hidden="true"><use href="#i-mark"/></svg><p id="msgline"><span class="spin" aria-hidden="true"></span><span id="msgtext"></span></p></div></div>
       <form id="lockform" class="center" hidden>
@@ -209,6 +216,8 @@
         <button id="mute" type="button"><svg class="i" aria-hidden="true"><use href="#i-volume"/></svg></button>
         <input id="vol" type="range" min="0" max="1" step="0.05" aria-label="Volume">
         <span class="grow"></span>
+        <input id="sharp" type="range" min="0" max="1" step="0.05" aria-label="Nitidezza FSR" title="Nitidezza FSR" hidden>
+        <button id="fsrbtn" type="button" aria-label="Upscaling FSR 1" title="Upscaling FSR 1 (U)" aria-pressed="false">FSR</button>
         <select id="layer" aria-label="Qualità" title="Qualità"><option value="">Auto</option></select>
         <button id="statsbtn" type="button" aria-label="Statistiche" title="Statistiche (I)" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-stats"/></svg></button>
         <button id="pipbtn" type="button" aria-label="Finestrella flottante" title="Finestrella flottante (P)"><svg class="i" aria-hidden="true"><use href="#i-pip"/></svg></button>
@@ -343,7 +352,7 @@ function stop() {
   if (wt) try { wt.close(); } catch {}
   wt = null; ctlWriter = null; init = null;
   closePip(); letSleep();
-  flushBuffer(); resetVideo(); ctx.clearRect(0, 0, canvas.width, canvas.height);
+  flushBuffer(); resetVideo(); blank();
   resetAudio();
   if (actx) actx.close();
   actx = gain = null;
@@ -598,7 +607,7 @@ async function readControl(t) {
 function onInit(i) {
   init = i; flushBuffer(); resetVideo(); resetAudio();
   delay = Math.min(1000, (i && i.buffer_ms) || 0);
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  blank();
   const sel = $('#layer'), layers = i ? i.layers : [];
   sel.length = 1;
   for (const [n, l] of layers.entries())
@@ -696,6 +705,247 @@ function onVideo(h, data) {
 }
 
 const canvas = $('#c'), ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+let picture = false; // whether the canvas holds a frame
+
+function blank() { ctx.clearRect(0, 0, canvas.width, canvas.height); picture = false; upscale(); }
+
+// ---------------------------------------------------------------- FSR 1 upscaling
+// EASU (edge-adaptive upscaling) then RCAS (sharpening), ported to GLSL ES 3.00 from ffx_fsr1.h of
+// AMD FidelityFX Super Resolution 1.0, https://github.com/GPUOpen-Effects/FidelityFX-FSR
+//
+// Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+
+// One triangle over the whole viewport.
+const FSR_VERT = `#version 300 es
+void main() { gl_Position = vec4(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1, 0, 1); }`;
+
+// Shared by both passes. Texture row 0 is the top of the picture.
+const FSR_HEAD = `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D src;
+out vec4 color;
+const float TINY = 1.0 / 32768.0; // stands in for the original's approximate reciprocal of zero
+vec3 at(ivec2 p) { return texelFetch(src, clamp(p, ivec2(0), textureSize(src, 0) - 1), 0).rgb; }
+float luma(vec3 c) { return c.b * 0.5 + c.r * 0.5 + c.g; }
+`;
+
+const FSR_EASU = FSR_HEAD + `
+uniform vec2 scale; // source pixels per output pixel
+
+void tap(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len, float lob, float clp, vec3 c) {
+  vec2 v = vec2(off.x * dir.x + off.y * dir.y, off.x * -dir.y + off.y * dir.x) * len;
+  float d2 = min(dot(v, v), clp);
+  float wB = 0.4 * d2 - 1.0, wA = lob * d2 - 1.0;
+  wB *= wB; wA *= wA;
+  wB = 25.0 / 16.0 * wB - (25.0 / 16.0 - 1.0);
+  aC += c * (wB * wA); aW += wB * wA;
+}
+
+// Direction and strength of the edge around c: a above, b left, d right, e below.
+void edge(inout vec2 dir, inout float len, float w, float a, float b, float c, float d, float e) {
+  vec2 grad = vec2(d - b, e - a);
+  vec2 big = max(abs(vec2(d - c, e - c)), abs(vec2(c - b, c - a)));
+  vec2 l = clamp(abs(grad) / max(big, TINY), 0.0, 1.0);
+  dir += grad * w;
+  len += dot(l, l) * w;
+}
+
+void main() {
+  vec2 pp = floor(gl_FragCoord.xy) * scale + 0.5 * scale - 0.5;
+  vec2 fp = floor(pp);
+  pp -= fp;
+  ivec2 p = ivec2(fp);
+  //    b c
+  //  e f g h
+  //  i j k l
+  //    n o
+  vec3 b = at(p + ivec2(0, -1)), c = at(p + ivec2(1, -1));
+  vec3 e = at(p + ivec2(-1, 0)), f = at(p), g = at(p + ivec2(1, 0)), h = at(p + ivec2(2, 0));
+  vec3 i = at(p + ivec2(-1, 1)), j = at(p + ivec2(0, 1)), k = at(p + ivec2(1, 1)), l = at(p + ivec2(2, 1));
+  vec3 n = at(p + ivec2(0, 2)), o = at(p + ivec2(1, 2));
+  float bL = luma(b), cL = luma(c), eL = luma(e), fL = luma(f), gL = luma(g), hL = luma(h);
+  float iL = luma(i), jL = luma(j), kL = luma(k), lL = luma(l), nL = luma(n), oL = luma(o);
+  vec2 dir = vec2(0);
+  float len = 0.0;
+  edge(dir, len, (1.0 - pp.x) * (1.0 - pp.y), bL, eL, fL, gL, jL);
+  edge(dir, len, pp.x * (1.0 - pp.y), cL, fL, gL, hL, kL);
+  edge(dir, len, (1.0 - pp.x) * pp.y, fL, iL, jL, kL, nL);
+  edge(dir, len, pp.x * pp.y, gL, jL, kL, lL, oL);
+  float d2 = dot(dir, dir);
+  bool flat_ = d2 < TINY;
+  float norm = flat_ ? 1.0 : inversesqrt(d2);
+  if (flat_) dir.x = 1.0;
+  dir *= norm;
+  len *= 0.5;
+  len *= len;
+  float stretch = dot(dir, dir) / max(abs(dir.x), abs(dir.y));
+  vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
+  float lob = 0.5 + (0.25 - 0.04 - 0.5) * len;
+  float clp = 1.0 / lob;
+  vec3 aC = vec3(0);
+  float aW = 0.0;
+  tap(aC, aW, vec2(0, -1) - pp, dir, len2, lob, clp, b);
+  tap(aC, aW, vec2(1, -1) - pp, dir, len2, lob, clp, c);
+  tap(aC, aW, vec2(-1, 1) - pp, dir, len2, lob, clp, i);
+  tap(aC, aW, vec2(0, 1) - pp, dir, len2, lob, clp, j);
+  tap(aC, aW, vec2(0, 0) - pp, dir, len2, lob, clp, f);
+  tap(aC, aW, vec2(-1, 0) - pp, dir, len2, lob, clp, e);
+  tap(aC, aW, vec2(1, 1) - pp, dir, len2, lob, clp, k);
+  tap(aC, aW, vec2(2, 1) - pp, dir, len2, lob, clp, l);
+  tap(aC, aW, vec2(2, 0) - pp, dir, len2, lob, clp, h);
+  tap(aC, aW, vec2(1, 0) - pp, dir, len2, lob, clp, g);
+  tap(aC, aW, vec2(1, 2) - pp, dir, len2, lob, clp, o);
+  tap(aC, aW, vec2(0, 2) - pp, dir, len2, lob, clp, n);
+  // No ringing: never beyond the four nearest pixels.
+  color = vec4(clamp(aC / aW, min(min(f, g), min(j, k)), max(max(f, g), max(j, k))), 1);
+}`;
+
+// With the original's FSR_RCAS_DENOISE: compressed video has noise that should not be sharpened.
+const FSR_RCAS = FSR_HEAD + `
+uniform ivec2 offset; // bottom left corner of the picture on the canvas
+uniform float sharpness; // 1 is the maximum
+
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy) - offset;
+  p.y = textureSize(src, 0).y - 1 - p.y;
+  vec3 b = at(p + ivec2(0, -1)), d = at(p + ivec2(-1, 0)), e = at(p);
+  vec3 f = at(p + ivec2(1, 0)), h = at(p + ivec2(0, 1));
+  float bL = luma(b), dL = luma(d), eL = luma(e), fL = luma(f), hL = luma(h);
+  float range = max(max(max(bL, dL), max(eL, fL)), hL) - min(min(min(bL, dL), min(eL, fL)), hL);
+  float noise = clamp(abs(0.25 * (bL + dL + fL + hL) - eL) / max(range, TINY), 0.0, 1.0);
+  vec3 mn = min(min(b, d), min(f, h)), mx = max(max(b, d), max(f, h));
+  vec3 hitMin = min(mn, e) / max(4.0 * mx, TINY);
+  vec3 hitMax = (1.0 - max(mx, e)) / min(4.0 * mn - 4.0, -TINY);
+  vec3 limit = max(-hitMin, hitMax);
+  float lobe = max(-0.1875, min(max(limit.r, max(limit.g, limit.b)), 0.0)) * sharpness * (1.0 - 0.5 * noise);
+  color = vec4((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 1);
+}`;
+
+// Off unless the viewer turns it on: it costs GPU time and battery, and changes the picture.
+const view = $('#fsr');
+let gl = null, fsr = null; // context and what was built in it
+let fsrOn = false, fsrNote = '', box = [0, 0]; // box: the player in device pixels
+let sharp = Number(store.get('sharpness') ?? 0.8);
+if (!(sharp >= 0 && sharp <= 1)) sharp = 0.8;
+
+/** Throws or returns null where WebGL 2 cannot do it, including when only software rendering is left. */
+function buildFsr() {
+  gl ||= view.getContext('webgl2', { alpha: false, antialias: false, depth: false, failIfMajorPerformanceCaveat: true });
+  if (!gl) return null;
+  const program = frag => {
+    const p = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, FSR_VERT], [gl.FRAGMENT_SHADER, frag]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, source); gl.compileShader(s); gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'shader');
+    return p;
+  };
+  const texture = () => {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    return t;
+  };
+  const easu = program(FSR_EASU), rcas = program(FSR_RCAS);
+  return {
+    easu, rcas, src: texture(), mid: texture(), fbo: gl.createFramebuffer(), width: 0, height: 0,
+    scale: gl.getUniformLocation(easu, 'scale'),
+    offset: gl.getUniformLocation(rcas, 'offset'),
+    sharpness: gl.getUniformLocation(rcas, 'sharpness'),
+  };
+}
+
+/** Covers the video with `source` upscaled, when FSR is on and the picture is shown enlarged. */
+function upscale(source = canvas) {
+  const w = canvas.width, h = canvas.height, k = Math.min(box[0] / w, box[1] / h);
+  const ready = fsrOn && fsr && !gl.isContextLost();
+  const active = ready && picture && k > 1.001;
+  view.hidden = !active;
+  fsrNote = !fsrOn ? '' : !ready ? 'FSR non disponibile' : picture && !active ? 'FSR fermo: video non ingrandito' : '';
+  if (!active) return;
+  const ow = Math.round(w * k), oh = Math.round(h * k);
+  fsrNote = `FSR ${w}×${h} → ${ow}×${oh}`;
+  if (view.width !== box[0] || view.height !== box[1]) { view.width = box[0]; view.height = box[1]; }
+
+  // EASU: the video into a texture of the size it is shown at.
+  gl.bindTexture(gl.TEXTURE_2D, fsr.mid);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fsr.fbo);
+  if (fsr.width !== ow || fsr.height !== oh) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ow, oh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fsr.mid, 0);
+    fsr.width = ow; fsr.height = oh;
+  }
+  gl.bindTexture(gl.TEXTURE_2D, fsr.src);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  gl.useProgram(fsr.easu);
+  gl.uniform2f(fsr.scale, w / ow, h / oh);
+  gl.viewport(0, 0, ow, oh);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  // RCAS: onto the screen, one texel per device pixel, black around it.
+  const x = (box[0] - ow) >> 1, y = (box[1] - oh) >> 1;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.bindTexture(gl.TEXTURE_2D, fsr.mid);
+  gl.useProgram(fsr.rcas);
+  gl.uniform2i(fsr.offset, x, y);
+  // The slider covers AMD's useful range, from 2 stops below the maximum up to it.
+  gl.uniform1f(fsr.sharpness, 2 ** (-2 * (1 - sharp)));
+  gl.viewport(x, y, ow, oh);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+function setFsr(on) {
+  if (on && !fsr) {
+    try { fsr = buildFsr(); } catch (e) { console.warn('fsr', e); }
+    if (!fsr && !gl?.isContextLost()) { // the plain video stays
+      $('#fsrbtn').disabled = true;
+      $('#fsrbtn').title = 'FSR non disponibile in questo browser';
+    }
+  }
+  fsrOn = on && !!fsr;
+  $('#fsrbtn').setAttribute('aria-pressed', fsrOn);
+  $('#sharp').hidden = !fsrOn;
+  upscale();
+}
+$('#fsrbtn').onclick = () => { setFsr(!fsrOn); store.set('fsr', fsrOn ? '1' : '0'); };
+$('#sharp').value = sharp;
+$('#sharp').oninput = e => { sharp = +e.target.value; store.set('sharpness', sharp); upscale(); };
+view.addEventListener('webglcontextlost', e => { e.preventDefault(); fsr = null; upscale(); });
+view.addEventListener('webglcontextrestored', () => setFsr(fsrOn));
+
+const resized = new ResizeObserver(([e]) => {
+  const d = e.devicePixelContentBoxSize?.[0];
+  box = d ? [d.inlineSize, d.blockSize]
+    : [e.contentRect.width, e.contentRect.height].map(v => Math.round(v * devicePixelRatio));
+  upscale();
+});
+try { resized.observe(canvas, { box: 'device-pixel-content-box' }); } catch { resized.observe(canvas); }
+setFsr(store.get('fsr') === '1');
+
+// ---------------------------------------------------------------- drawing
+
 (function draw(now) {
   pump();
   // One frame per display refresh: a burst of two frames is shown on consecutive
@@ -708,6 +958,9 @@ const canvas = $('#c'), ctx = canvas.getContext('2d', { alpha: false, desynchron
       canvas.width = f.displayWidth; canvas.height = f.displayHeight;
     }
     ctx.drawImage(f, 0, 0);
+    picture = true;
+    // Whatever FSR cannot do must not stop the video.
+    if (fsrOn) try { upscale(f); } catch (e) { console.warn('fsr', e); setFsr(false); }
     f.close();
     lastShow = now;
     if (!$('#msg').hidden) msg('');
@@ -840,7 +1093,7 @@ setInterval(async () => {
   const L = init && init.layers[curLayer], sel = $('#layer');
   sel.options[0].text = L && sel.value === '' ? `Auto (${L.height}p)` : 'Auto';
   $('#stats').textContent = L
-    ? `${L.width}×${L.height} · ${st.frames} fps\n${(st.bytes * 8 / 1e6).toFixed(1)} Mbps${rtt}${delay ? `\nbuffer ${delay} ms` : ''}\nsalti ${st.resets}`
+    ? `${L.width}×${L.height} · ${st.frames} fps\n${(st.bytes * 8 / 1e6).toFixed(1)} Mbps${rtt}${delay ? `\nbuffer ${delay} ms` : ''}\nsalti ${st.resets}${fsrNote && `\n${fsrNote}`}`
     : 'Nessun dato';
   st.bytes = 0; st.frames = 0;
 }, 1000);
@@ -902,7 +1155,8 @@ addEventListener('keydown', e => {
   if (!room || !$('#lockform').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target.closest('input:not([type=range]), select')) return;
   const key = e.key.toLowerCase();
-  const button = { f: '#fs', m: '#mute', i: '#statsbtn', p: '#pipbtn', t: '#theaterbtn' }[key];
+  if (e.target.id === 'sharp' && key.startsWith('arrow')) return; // they move this slider, not the volume
+  const button = { f: '#fs', m: '#mute', i: '#statsbtn', p: '#pipbtn', t: '#theaterbtn', u: '#fsrbtn' }[key];
   if (button) { if (!$(button).hidden) $(button).click(); }
   else if (key === 'arrowup' || key === 'arrowdown') setVolume((muted ? 0 : volume) + (key === 'arrowup' ? 0.05 : -0.05));
   else if (key === 'escape') theater(false);
