@@ -612,8 +612,8 @@ mod app {
         /// Hear the shared recording device (e.g. a capture card) on the default playback device.
         #[arg(long, conflicts_with = "no_audio")]
         pub(crate) hear: bool,
-        /// Write a small raw picture of the video device to stdout: the settings window's preview.
-        #[arg(long, hide = true, requires = "video_device")]
+        /// Write a small raw picture of what is shared to stdout: the settings window's preview.
+        #[arg(long, hide = true)]
         pub(crate) preview: bool,
         /// Seconds between keyframes (= worst-case wait when a viewer joins or switches layer).
         #[arg(long, default_value_t = 2)]
@@ -797,7 +797,16 @@ mod app {
         let start = Instant::now();
         let mut dead = match &capture {
             #[cfg(windows)]
-            Capture::Gpu(source) => spawn_video(&a, *source, &layers, start, tx.clone()).await?,
+            Capture::Gpu(source) => {
+                let dead = spawn_video(&a, *source, &layers, start, tx.clone()).await?;
+                if a.preview {
+                    // Without a preview the stream is still good.
+                    if let Err(e) = spawn_preview(&a.ffmpeg, *source) {
+                        eprintln!("preview unavailable: {e:#}");
+                    }
+                }
+                dead
+            }
             #[cfg(windows)]
             Capture::Device(device, mode) => {
                 let input = device_input(device, mode, a.fps);
@@ -1318,7 +1327,7 @@ mod app {
         let layers = [Layer { width: 640, height: 360, kbps: 1 }, Layer { width: 320, height: 180, kbps: 1 }];
         let g = device_graph(&layers, true);
         assert!(g.contains("split=3[s0][s1][s2]") && g.contains(";[s2]fps=30,scale=960:540:") && g.ends_with("[preview]"), "{g}");
-        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--preview"]).is_err(), "devices only");
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--preview"]).is_ok(), "screens too");
         let g = device_graph(&layers, false);
         assert!(g.contains("split=2[s0][s1]") && g.ends_with("[s1]scale=320:180:flags=bicubic:out_range=tv,format=yuv420p[v1]"), "{g}");
         assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--video-device=a", "--monitor=0"]).is_err());
@@ -1334,15 +1343,24 @@ mod app {
 
     #[cfg(windows)]
     impl Source {
+        /// The `gfxcapture` option choosing the source.
+        fn target(self) -> String {
+            match self {
+                Source::Monitor(h) => format!("hmonitor={h}"),
+                Source::Window(h) => format!("hwnd={h}"),
+            }
+        }
+
         /// `gfxcapture` options choosing the source and the size of layer `i`.
         fn options(self, i: usize, l: &Layer) -> String {
             let size = |mode: &str| format!(":width={}:height={}:resize_mode={mode}:scale_mode=bicubic", l.width, l.height);
+            let target = self.target();
             match self {
                 // The full-resolution layer of a screen is captured as is.
-                Source::Monitor(h) if i == 0 => format!("hmonitor={h}"),
-                Source::Monitor(h) => format!("hmonitor={h}{}", size("scale")),
+                Source::Monitor(_) if i == 0 => target,
+                Source::Monitor(_) => format!("{target}{}", size("scale")),
                 // A window can be resized while shared: keep the announced size and its shape.
-                Source::Window(h) => format!("hwnd={h}{}", size("scale_aspect")),
+                Source::Window(_) => format!("{target}{}", size("scale_aspect")),
             }
         }
     }
@@ -1353,6 +1371,9 @@ mod app {
         let l = Layer { width: 640, height: 360, kbps: 1 };
         assert_eq!(Source::Monitor(7).options(0, &l), "hmonitor=7");
         assert!(Source::Monitor(7).options(1, &l).ends_with("resize_mode=scale:scale_mode=bicubic"));
+        let preview = preview_graph(Source::Window(9));
+        assert!(preview.starts_with("gfxcapture=hwnd=9:max_framerate=30:width=960:height=540:"), "{preview}");
+        assert!(preview.ends_with(",hwdownload,format=bgra,format=rgba[preview]"), "{preview}");
         assert_eq!(Source::Window(9).options(0, &l), "hwnd=9:width=640:height=360:resize_mode=scale_aspect:scale_mode=bicubic");
         // 480 px high from a 200x900 window would be 106 px wide: too small to encode.
         let narrow = plan_layers("source,720:4000,480:1500", 200, 900, "av1").unwrap();
@@ -1479,6 +1500,36 @@ mod app {
         // ffmpeg rewrites (and logs) the timestamp of every frame.
         v.extend(["-fps_mode", "passthrough", "-enc_time_base", "1/90000", "-flush_packets", "1"].map(String::from));
         v
+    }
+
+    /// `gfxcapture` graph of the preview: fitted on the GPU, then brought to memory.
+    #[cfg(windows)]
+    fn preview_graph(source: Source) -> String {
+        let ((w, h), target) = (PREVIEW, source.target());
+        format!(
+            "gfxcapture={target}:max_framerate={PREVIEW_FPS}:width={w}:height={h}:resize_mode=scale_aspect:scale_mode=bicubic,\
+             hwdownload,format=bgra,format=rgba[preview]"
+        )
+    }
+
+    /// A capture of its own for the settings window's preview, writing to our stdout. Apart from
+    /// the layers, so that it can fail or lag without touching what viewers get.
+    #[cfg(windows)]
+    fn spawn_preview(ffmpeg: &str, source: Source) -> Result<()> {
+        let mut child = Command::new(ffmpeg)
+            .args(["-hide_banner", "-nostats", "-loglevel", "warning", "-filter_complex"])
+            .arg(preview_graph(source))
+            .args(["-map", "[preview]", "-fps_mode", "passthrough"])
+            .args(["-f", "rawvideo", "-flush_packets", "1", "pipe:1"])
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("starting ffmpeg (preview)")?;
+        tokio::spawn(async move {
+            let s = child.wait().await;
+            eprintln!("preview stopped: {s:?}");
+        });
+        Ok(())
     }
 
     #[cfg(windows)]

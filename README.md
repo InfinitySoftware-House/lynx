@@ -174,6 +174,9 @@ for example `https://stream.example.com:443/?room=myroom`.
 **Microfono** (off by default) adds a microphone. Each has a volume from 0 to 200%, which you can
 also move while live. Wear headphones, or the microphone picks the speakers up again.
 
+While live, the window shows what you are sending. **Nascondi anteprima** hides it; the checkbox
+in **Video**, set before going live, turns it off altogether and saves some processing.
+
 **Esporta** (export) saves the settings to a `.config` file that holds **token and passcode in
 clear text**: treat it as a password.
 

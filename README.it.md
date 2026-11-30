@@ -166,6 +166,10 @@ Poi, nelle altre sezioni:
 Premi **Vai in diretta**. Lo stato in alto diventa **In diretta** quando il relay accetta la
 connessione.
 
+In diretta la finestra mostra ciò che stai mandando. **Nascondi anteprima** la nasconde; la
+spunta in **Video**, scelta prima di andare in diretta, la spegne del tutto e risparmia un po'
+di lavoro al computer.
+
 ### 7. Condividi e guarda
 
 Usa **Copia link** (o WhatsApp, Telegram) e manda il link, per esempio
@@ -292,8 +296,8 @@ Doppio clic: si apre la finestra con tutte le impostazioni, salvate in
 
 La finestra ha a sinistra l'anteprima grande e a destra il pannello con stanza, link e
 impostazioni. **Vai in diretta** avvia la trasmissione; mentre sei in onda il pannello mostra il
-link da condividere (copia, WhatsApp, Telegram, apri) e i dati dello stream. L'anteprima c'è solo
-per webcam e schede di acquisizione; per schermi e finestre si guarda la stanza dal browser.
+link da condividere (copia, WhatsApp, Telegram, apri) e i dati dello stream. L'anteprima
+mostra schermo, finestra o dispositivo condiviso (30 fps).
 L'anteprima va a schermo intero con il suo pulsante, con `F` o con un doppio clic; `Esc` per
 uscire.
 

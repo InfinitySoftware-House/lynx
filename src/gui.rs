@@ -115,6 +115,8 @@ struct Settings {
     mic_volume: u32,
     /// With a video device: play its audio input on this PC while streaming.
     hear: bool,
+    /// Show in this window what is being sent.
+    show_preview: bool,
     fps: u32,
     layers: String,
     /// Highest bitrate of the full-resolution layer; 0 = chosen from the resolution.
@@ -155,6 +157,7 @@ impl Default for Settings {
             mic_name: String::new(),
             mic_volume: 100,
             hear: true,
+            show_preview: true,
             fps: 60,
             layers: DEFAULT_LAYERS.into(),
             max_mbps: 0,
@@ -279,11 +282,11 @@ impl Settings {
                 c.arg(format!("--mic-device={}", self.mic_device));
             }
         }
-        if self.share_device {
+        if self.show_preview {
             c.arg("--preview");
-            if self.audio && self.hear {
-                c.arg("--hear");
-            }
+        }
+        if self.share_device && self.audio && self.hear {
+            c.arg("--hear");
         }
         c.env("LYNX_TOKEN", self.token.trim()).env_remove("LYNX_PASSWORD");
         if !self.password.is_empty() {
@@ -436,6 +439,8 @@ struct App {
     log: Log,
     frame: Frame,
     preview: Option<egui::TextureHandle>,
+    /// The running streamer was asked for preview pictures.
+    previewing: bool,
     /// The preview fills the whole screen.
     fullscreen: bool,
     show_log: bool,
@@ -455,12 +460,13 @@ impl App {
         let mut command = self.s.command(&std::env::current_exe()?);
         command
             .stdin(Stdio::piped()) // closing it is the stop signal, also if this window dies
-            .stdout(if self.s.share_device { Stdio::piped() } else { Stdio::null() })
+            .stdout(if self.s.show_preview { Stdio::piped() } else { Stdio::null() })
             .stderr(Stdio::piped());
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         let mut child = command.spawn().context("avvio dello streamer")?;
         self.frame = Frame::default();
+        self.previewing = self.s.show_preview;
         if let Some(out) = child.stdout.take() {
             let (frame, ctx) = (self.frame.clone(), ctx.clone());
             std::thread::spawn(move || read_preview(out, &frame, &ctx));
@@ -540,6 +546,10 @@ impl App {
                     .response
                     .labelled_by(label);
             }
+        });
+        card(ui, "Anteprima", |ui| {
+            ui.checkbox(&mut s.show_preview, "Mostra l'anteprima in diretta");
+            hint(ui, "Vedi qui ciò che mandi. Spegnila se il computer fatica.");
         });
         card(ui, "Qualità", |ui| {
             let label = caption(ui, "Bitrate massimo");
@@ -666,8 +676,7 @@ impl App {
         }
     }
 
-    /// The big preview on the left. Only video devices have a picture: for a screen or a
-    /// window the streamer captures on the GPU and sends no preview.
+    /// The big preview on the left: what is being sent, once live.
     fn stage(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
         let width = avail.x.min(avail.y * 16.0 / 9.0).max(0.0);
@@ -677,35 +686,47 @@ impl App {
         let live = self.child.is_some();
         let radius = if self.fullscreen { 0 } else { 14 };
         let mut toggle = false;
+        let corner = |x: f32| Rect::from_min_size(pos2(x, rect.max.y - 48.0), vec2(150.0, 34.0));
         match &self.preview {
-            Some(t) if live => {
+            Some(t) if live && self.s.show_preview => {
                 ui.painter().rect_filled(rect, radius, Color32::BLACK);
                 ui.put(fitted, egui::Image::new((t.id(), size)).corner_radius(radius));
-                // Before the button, which has to stay on top.
+                // Before the buttons, which have to stay on top.
                 let picture = ui.interact(rect, ui.scope_id().with("preview"), egui::Sense::click());
                 // In full screen the button gets out of the way while the mouse is still.
                 let button = (!self.fullscreen || ui.input(|i| i.pointer.time_since_last_movement()) < 2.0).then(|| {
-                    let corner = Rect::from_min_size(rect.max - vec2(164.0, 48.0), vec2(150.0, 34.0));
                     let name = if self.fullscreen { "Esci (Esc)" } else { "Schermo intero (F)" };
-                    ui.put(corner, egui::Button::new(name).fill(BG).corner_radius(10))
+                    ui.put(corner(rect.max.x - 164.0), egui::Button::new(name).fill(BG).corner_radius(10))
                 });
                 let (f, esc) = ui.input(|i| (i.key_pressed(egui::Key::F), i.key_pressed(egui::Key::Escape)));
                 toggle = f || (self.fullscreen && esc) || picture.double_clicked() || button.is_some_and(|b| b.clicked());
+                if !self.fullscreen {
+                    let hide = egui::Button::new("Nascondi anteprima").fill(BG).corner_radius(10);
+                    if ui.put(corner(rect.min.x + 14.0), hide).clicked() {
+                        self.s.show_preview = false;
+                    }
+                }
             }
             _ => {
-                let p = ui.painter();
-                p.rect_filled(rect, 14, SURFACE);
-                let (title, detail) = match (live, self.s.share_device) {
-                    (true, true) => ("In attesa dell'immagine…", self.source().to_string()),
-                    (true, false) => ("Stai trasmettendo", self.source().to_string()),
-                    (false, _) => ("Pronto per andare in diretta", self.source().to_string()),
+                ui.painter().rect_filled(rect, 14, SURFACE);
+                let title = match (live, self.previewing && self.s.show_preview) {
+                    (true, true) => "In attesa dell'immagine…",
+                    (true, false) => "Stai trasmettendo",
+                    (false, _) => "Pronto per andare in diretta",
                 };
                 let center = rect.center();
+                let detail = self.source().to_string();
+                let p = ui.painter();
                 p.text(center - vec2(0.0, 12.0), Align2::CENTER_CENTER, title, semibold(22.0), TEXT);
                 p.text(center + vec2(0.0, 16.0), Align2::CENTER_CENTER, detail, FontId::proportional(14.0), DIM);
-                if live && !self.s.share_device {
-                    let note = "Per schermi e finestre l'anteprima non è disponibile: guarda la stanza dal browser.";
+                if live && !self.previewing {
+                    let note = "Anteprima spenta: si attiva nella sezione Video prima di andare in diretta.";
                     p.text(center + vec2(0.0, 44.0), Align2::CENTER_CENTER, note, FontId::proportional(12.0), DIM);
+                } else if live && !self.s.show_preview {
+                    let show = Rect::from_center_size(center + vec2(0.0, 58.0), vec2(170.0, 34.0));
+                    if ui.put(show, egui::Button::new("Mostra anteprima").corner_radius(10)).clicked() {
+                        self.s.show_preview = true;
+                    }
                 }
             }
         }
@@ -1140,7 +1161,7 @@ impl eframe::App for App {
             }
         }
         // No picture left to show: back to the window, where the controls are.
-        if self.fullscreen && self.preview.is_none() {
+        if self.fullscreen && (self.preview.is_none() || !self.s.show_preview) {
             self.set_fullscreen(ui.ctx(), false);
         }
         if self.fullscreen {
@@ -1318,6 +1339,7 @@ fn window() -> Result<()> {
         log: Log::default(),
         frame: Frame::default(),
         preview: None,
+        previewing: false,
         fullscreen: false,
         show_log: false,
         started: None,
@@ -1402,7 +1424,7 @@ mod tests {
         let c = s.command(Path::new("lynx-stream"));
         let args: Vec<_> = c.get_args().map(|a| a.to_str().unwrap().to_string()).collect();
         assert!(args.iter().all(|a| !a.contains("tok") && !a.contains("pw")), "secret on command line");
-        assert!(!args.iter().any(|a| a == "--preview" || a == "--hear"), "devices only");
+        assert!(!args.iter().any(|a| a == "--hear"), "devices only");
         let line = ["lynx-stream".to_string(), "--token=tok".into()].into_iter().chain(args);
         let parsed = crate::app::Args::try_parse_from(line).unwrap();
         assert_eq!(parsed.server, "https://h:1");
@@ -1468,6 +1490,13 @@ mod tests {
     fn the_icon_can_be_read() {
         let icon = icon().unwrap();
         assert_eq!((icon.width, icon.height, icon.rgba.len()), (128, 128, 128 * 128 * 4));
+    }
+
+    #[test]
+    fn preview_is_asked_for_unless_turned_off() {
+        let asked = |s: Settings| s.command(Path::new("x")).get_args().any(|a| a == "--preview");
+        assert!(asked(ready()), "on by default, for screens too");
+        assert!(!asked(Settings { show_preview: false, ..ready() }));
     }
 
     #[test]
