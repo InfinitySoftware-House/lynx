@@ -474,6 +474,12 @@ flottante (`P`), modalità teatro (`T`), schermo intero (`F` o doppio clic); `M`
 su/giù per il volume. Volume e qualità vengono ricordati dal browser, e lo schermo resta
 acceso mentre si guarda.
 
+**FSR** (o `U`) accende AMD FidelityFX Super Resolution 1: quando il video è mostrato più grande
+di come arriva, la pagina lo ingrandisce e lo rende più nitido sulla GPU di chi guarda, con un
+cursore per la nitidezza. È spento di default perché usa GPU e batteria; la scelta viene
+ricordata. Senza WebGL 2 con accelerazione hardware resta il video normale, e anche la
+finestrella flottante mostra il video normale.
+
 ## Test in locale
 
 ```powershell
@@ -503,3 +509,6 @@ Poi apri `http://localhost:8080/?room=test`.
 Segnalazioni e pull request sono benvenute: vedi [CONTRIBUTING.md](CONTRIBUTING.md).
 Il codice è distribuito con [licenza MIT](LICENSE): usalo, modificalo e ridistribuiscilo come
 preferisci. ffmpeg, incluso nell'exe creato da `package.ps1`, mantiene la sua licenza (GPLv3).
+La pagina per chi guarda include un adattamento di AMD FidelityFX Super Resolution 1,
+© 2021 Advanced Micro Devices, Inc., con la licenza MIT riportata in
+[static/index.html](static/index.html).
