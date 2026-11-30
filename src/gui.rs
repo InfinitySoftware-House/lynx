@@ -1258,6 +1258,8 @@ fn segmented<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, options: &[(
         ui.spacing_mut().item_spacing.x = 3.0;
         // The row and the buttons must be equally tall, or the buttons sit off centre.
         ui.spacing_mut().interact_size.y = 30.0;
+        // The system font plus the global padding is taller than 30: each button would grow the row.
+        ui.spacing_mut().button_padding.y = 0.0;
         let gaps = 3.0 * (options.len() - 1) as f32;
         let width = (ui.available_width() - gaps) / options.len() as f32;
         ui.horizontal(|ui| {
