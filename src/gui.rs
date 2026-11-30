@@ -62,6 +62,19 @@ const DIM: Color32 = Color32::from_rgb(0x90, 0x90, 0x99);
 const ERROR: Color32 = Color32::from_rgb(0xff, 0x8f, 0x85);
 const LIVE: Color32 = Color32::from_rgb(0x5e, 0xd3, 0x8c);
 
+/// The side panel's sections before going live.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Section {
+    #[default]
+    Room,
+    Video,
+    Audio,
+    Server,
+}
+
+const SECTIONS: [(Section, &str); 4] =
+    [(Section::Room, "Stanza"), (Section::Video, "Video"), (Section::Audio, "Audio"), (Section::Server, "Server")];
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -198,24 +211,24 @@ impl Settings {
         (self.room_ok() && url_ok(self.page())).then(|| format!("{}/?room={}", self.page(), self.room.trim()))
     }
 
-    /// What still prevents starting, if anything.
-    fn problem(&self) -> Option<&'static str> {
+    /// What still prevents starting, if anything, and the section where to fix it.
+    fn problem(&self) -> Option<(Section, &'static str)> {
         if !self.room_ok() {
-            Some("Stanza: da 1 a 64 caratteri tra lettere, numeri, - e _.")
+            Some((Section::Room, "Stanza: da 1 a 64 caratteri tra lettere, numeri, - e _."))
         } else if trimmed(&self.server).is_empty() {
-            Some("Scrivi l'URL del server nella sezione Server.")
+            Some((Section::Server, "Scrivi l'URL del server nella sezione Server."))
         } else if !url_ok(trimmed(&self.server)) {
-            Some("Server: scrivi https://nome:porta, senza altro.")
+            Some((Section::Server, "Server: scrivi https://nome:porta, senza altro."))
         } else if !url_ok(self.page()) {
-            Some("Pagina: scrivi https://nome, senza altro.")
+            Some((Section::Server, "Pagina: scrivi https://nome, senza altro."))
         } else if self.token.trim().is_empty() {
-            Some("Scrivi il token nella sezione Server.")
+            Some((Section::Server, "Scrivi il token nella sezione Server."))
         } else if !self.token.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-            Some("Token: solo lettere, numeri, - e _.")
+            Some((Section::Server, "Token: solo lettere, numeri, - e _."))
         } else if self.share_device && self.video_device.is_empty() {
-            Some("Scegli il dispositivo video.")
+            Some((Section::Video, "Scegli il dispositivo video."))
         } else if self.share_window && !self.share_device && self.hwnd == 0 {
-            Some("Scegli la finestra da condividere.")
+            Some((Section::Video, "Scegli la finestra da condividere."))
         } else {
             None
         }
@@ -411,6 +424,7 @@ fn clock(d: Duration) -> String {
 
 struct App {
     s: Settings,
+    section: Section,
     /// The icon beside the name, once the window is up.
     logo: Option<egui::TextureHandle>,
     screens: Vec<String>,
@@ -466,7 +480,17 @@ impl App {
         Ok(())
     }
 
+    /// The settings of the chosen section.
     fn form(&mut self, ui: &mut egui::Ui) {
+        match self.section {
+            Section::Room => self.room(ui),
+            Section::Video => self.video(ui),
+            Section::Audio => self.audio(ui),
+            Section::Server => self.server(ui),
+        }
+    }
+
+    fn room(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.s;
         card(ui, "Stanza", |ui| {
             text(ui, "Nome", &mut s.room, "es. gta6", false);
@@ -474,8 +498,10 @@ impl App {
             ui.checkbox(&mut s.listed, "Mostra la stanza nella pagina del server");
         });
         self.share(ui);
+    }
+
+    fn video(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.s;
-        let devices = &mut self.devices;
         #[cfg(windows)]
         let videos = &self.videos;
         let screens = &self.screens;
@@ -484,7 +510,7 @@ impl App {
             #[cfg(windows)]
             {
                 let mut kind = if s.share_device { 2 } else { u8::from(s.share_window) };
-                segmented(ui, &mut kind, ["Schermo", "Finestra", "Dispositivo"]);
+                segmented(ui, &mut kind, &[(0, "Schermo"), (1, "Finestra"), (2, "Dispositivo")]);
                 (s.share_window, s.share_device) = (kind == 1, kind == 2);
             }
             #[cfg(windows)]
@@ -515,26 +541,6 @@ impl App {
                     .labelled_by(label);
             }
         });
-        card(ui, "Audio di sistema", |ui| {
-            ui.checkbox(&mut s.audio, "Trasmetti l'audio di sistema");
-            if s.audio {
-                audio_picker(ui, s, devices);
-                volume_slider(ui, "Volume audio di sistema", &mut s.audio_volume);
-            }
-            if s.audio && s.share_device {
-                ui.checkbox(&mut s.hear, "Ascolta l'ingresso su questo PC");
-                if s.hear && !devices.iter().any(|d| d.input && d.id == s.audio_device) {
-                    hint(ui, "Per sentire il gioco scegli come sorgente l'ingresso della scheda.");
-                }
-            }
-        });
-        card(ui, "Microfono", |ui| {
-            ui.checkbox(&mut s.mic, "Trasmetti il microfono");
-            if s.mic {
-                mic_picker(ui, s, devices);
-                volume_slider(ui, "Volume microfono", &mut s.mic_volume);
-            }
-        });
         card(ui, "Qualità", |ui| {
             let label = caption(ui, "Bitrate massimo");
             let auto_or_mbps = |v: f64, _| if v < 0.5 { "auto".to_string() } else { format!("{v:.0} Mbps") };
@@ -558,7 +564,6 @@ impl App {
                         choice(ui, "Preset NVENC", &mut s.preset, &["auto", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
                     }
                     number(ui, "Keyframe ogni (s)", &mut s.gop_sec, 1..=10);
-                    number(ui, "Audio kbps", &mut s.audio_kbps, 16..=510);
                 });
                 text(ui, "Layer (kbps)", &mut s.layers, "source,1080:10000", false);
                 #[cfg(windows)]
@@ -567,6 +572,39 @@ impl App {
                 let bundled = crate::mac::ffmpeg_bundled();
                 let ffmpeg = if bundled { "ffmpeg (incluso)" } else { "ffmpeg" };
                 text(ui, ffmpeg, &mut s.ffmpeg, "ffmpeg", false);
+            });
+        });
+    }
+
+    fn audio(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.s;
+        let devices = &mut self.devices;
+        card(ui, "Audio di sistema", |ui| {
+            ui.checkbox(&mut s.audio, "Trasmetti l'audio di sistema");
+            if s.audio {
+                audio_picker(ui, s, devices);
+                volume_slider(ui, "Volume audio di sistema", &mut s.audio_volume);
+            }
+            if s.audio && s.share_device {
+                ui.checkbox(&mut s.hear, "Ascolta l'ingresso su questo PC");
+                if s.hear && !devices.iter().any(|d| d.input && d.id == s.audio_device) {
+                    hint(ui, "Per sentire il gioco scegli come sorgente l'ingresso della scheda.");
+                }
+            }
+        });
+        card(ui, "Microfono", |ui| {
+            ui.checkbox(&mut s.mic, "Trasmetti il microfono");
+            if s.mic {
+                mic_picker(ui, s, devices);
+                volume_slider(ui, "Volume microfono", &mut s.mic_volume);
+            }
+        });
+        let advanced = egui::CollapsingHeader::new(RichText::new("Impostazioni avanzate").color(DIM));
+        advanced.id_salt("audio_advanced").show(ui, |ui| {
+            card(ui, "", |ui| {
+                egui::Grid::new("audio_numbers").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                    number(ui, "Audio kbps", &mut s.audio_kbps, 16..=510);
+                });
             });
         });
     }
@@ -644,7 +682,7 @@ impl App {
                 ui.painter().rect_filled(rect, radius, Color32::BLACK);
                 ui.put(fitted, egui::Image::new((t.id(), size)).corner_radius(radius));
                 // Before the button, which has to stay on top.
-                let picture = ui.interact(rect, ui.id().with("preview"), egui::Sense::click());
+                let picture = ui.interact(rect, ui.scope_id().with("preview"), egui::Sense::click());
                 // In full screen the button gets out of the way while the mouse is still.
                 let button = (!self.fullscreen || ui.input(|i| i.pointer.time_since_last_movement()) < 2.0).then(|| {
                     let corner = Rect::from_min_size(rect.max - vec2(164.0, 48.0), vec2(150.0, 34.0));
@@ -843,8 +881,12 @@ impl App {
             }
         } else {
             let problem = self.s.problem();
-            if let Some(p) = problem {
-                hint(ui, p);
+            if let Some((section, what)) = problem {
+                let text = RichText::new(what).small().color(DIM);
+                let link = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.section = section;
+                }
             }
             let start = egui::Button::new(RichText::new("Vai in diretta").font(semibold(14.0)).color(BG)).fill(LIVE);
             let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(12)));
@@ -1032,19 +1074,19 @@ fn hint(ui: &mut egui::Ui, what: &str) {
     ui.label(RichText::new(what).small().color(DIM));
 }
 
-/// One choice out of three, side by side.
-#[cfg(windows)]
-fn segmented(ui: &mut egui::Ui, value: &mut u8, names: [&str; 3]) {
+/// One choice out of a few, side by side.
+fn segmented<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
     egui::Frame::new().fill(FIELD).corner_radius(10).inner_margin(3).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         // The row and the buttons must be equally tall, or the buttons sit off centre.
         ui.spacing_mut().interact_size.y = 30.0;
-        let width = (ui.available_width() - 6.0) / 3.0;
+        let gaps = 3.0 * (options.len() - 1) as f32;
+        let width = (ui.available_width() - gaps) / options.len() as f32;
         ui.horizontal(|ui| {
-            for (i, name) in (0u8..).zip(names) {
-                let button = egui::Button::selectable(*value == i, name).corner_radius(8);
+            for &(option, name) in options {
+                let button = egui::Button::selectable(*value == option, name).corner_radius(8);
                 if ui.add_sized([width, 30.0], button).clicked() {
-                    *value = i;
+                    *value = option;
                 }
             }
         });
@@ -1129,14 +1171,19 @@ impl eframe::App for App {
         egui::Panel::right("side").frame(side).resizable(false).exact_size(SIDE_WIDTH).show_separator_line(false).show(ui, |ui| {
             egui::Panel::bottom("footer").frame(bar(12, 14)).resizable(false).show(ui, |ui| self.footer(ui));
             egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let live = self.child.is_some();
+                if !live {
+                    segmented(ui, &mut self.section, &SECTIONS);
+                    ui.add_space(4.0);
+                }
+                let area = if live { None } else { Some(SECTIONS.iter().position(|s| s.0 == self.section)) };
+                egui::ScrollArea::vertical().id_salt(("side", area)).auto_shrink(false).show(ui, |ui| {
                     // Room for the scroll bar, so it never covers the cards.
                     ui.set_max_width(ui.available_width() - 8.0);
-                    if self.child.is_some() {
+                    if live {
                         self.live(ui);
                     } else {
                         self.form(ui);
-                        self.server(ui);
                     }
                 });
             });
@@ -1258,7 +1305,10 @@ fn window() -> Result<()> {
     #[cfg(target_os = "macos")]
     let screens = crate::mac::screen_names();
     let devices = crate::app::audio_devices();
+    // Without a server nothing can start: open there.
+    let unset = trimmed(&s.server).is_empty() || s.token.trim().is_empty();
     let mut app = App {
+        section: if unset { Section::Server } else { Section::Room },
         s,
         logo: None,
         screens,
@@ -1418,6 +1468,16 @@ mod tests {
     fn the_icon_can_be_read() {
         let icon = icon().unwrap();
         assert_eq!((icon.width, icon.height, icon.rgba.len()), (128, 128, 128 * 128 * 4));
+    }
+
+    #[test]
+    fn a_problem_points_to_its_section() {
+        let at = |s: Settings| s.problem().map(|p| p.0);
+        assert_eq!(at(Settings { room: String::new(), ..ready() }), Some(Section::Room));
+        assert_eq!(at(Settings { server: String::new(), ..ready() }), Some(Section::Server));
+        assert_eq!(at(Settings { token: String::new(), ..ready() }), Some(Section::Server));
+        assert_eq!(at(Settings { share_device: true, ..ready() }), Some(Section::Video));
+        assert_eq!(at(ready()), None);
     }
 
     #[test]
