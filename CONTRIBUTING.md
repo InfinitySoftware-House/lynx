@@ -10,8 +10,9 @@ first. Ideas to start from are in [TODO.md](TODO.md) (Italian).
 | `src/lib.rs` | code shared by relay and streamer |
 | `src/bin/lynx-server.rs` | relay (Linux, also runs on Windows) |
 | `src/bin/lynx-stream.rs` | streamer (Windows and macOS) |
-| `src/gui.rs` | streamer window (Windows) |
-| `src/mac.rs` | macOS screen capture and pipes |
+| `src/gui.rs` | streamer window (Windows and macOS) |
+| `src/mac.rs` | macOS screen capture, pipes and system dialogs |
+| `package.ps1`, `package.sh`, `macos/` | build the Windows exe and the macOS app |
 | `static/index.html` | viewer page, embedded in the relay |
 | `deploy/` | Docker Compose files and deploy script |
 

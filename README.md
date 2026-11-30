@@ -1,7 +1,7 @@
 # Lynx
 
 Self-hosted, low-latency screen sharing, up to 4K60, built for poor networks.
-One person streams from Windows (or, from the terminal, a Mac), everyone else watches in the browser. The relay runs on your own
+One person streams from Windows or a Mac, everyone else watches in the browser. The relay runs on your own
 server.
 
 [Italiano](README.it.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
@@ -124,28 +124,38 @@ comply with that license (license text and ffmpeg sources available).
 
 ### Streaming from a Mac (experimental)
 
-Only a whole screen, only from the terminal, in H.264 on the hardware encoder (VideoToolbox).
-You need an Apple Silicon Mac and macOS 14.6 or later for the system sound.
+Only a whole screen, in H.264 on the hardware encoder (VideoToolbox). You need an Apple Silicon
+Mac and macOS 14.6 or later for the system sound.
 
-Install Rust with [rustup](https://rustup.rs) and ffmpeg with Homebrew, then build and run in
-the repository folder:
+On the build Mac, install Rust with [rustup](https://rustup.rs) and ffmpeg with Homebrew, then
+run in the repository folder:
 
 ```sh
 brew install ffmpeg
 ```
 
 ```sh
-cargo build --release --bin lynx-stream
+./package.sh
 ```
 
-```sh
-LYNX_TOKEN="<token>" target/release/lynx-stream --server https://stream.example.com:443 --room myroom
-```
+The result is `dist/Lynx Streamer.app` (and a zip of it), with ffmpeg inside: open it and set it
+up as in step 5. Two limits when you give it to others:
 
-The first run asks for **screen recording** permission for your terminal (System Settings >
-Privacy & Security): grant it, then quit and reopen the terminal. macOS also asks before
-recording the system sound. The picture is sent at most 1920 pixels on its longer side, in three
-layers (source, 720p, 480p). `--window` and `--video-device` work on Windows only.
+- it runs on the macOS version of the libraries it was built with, or later (the script prints
+  it): Homebrew builds for recent versions. Pass `./package.sh /path/to/ffmpeg` to bundle another;
+- it is signed ad hoc, so macOS asks them to confirm it in System Settings > Privacy & Security,
+  and asks again for the permissions after every new build. `SIGN_IDENTITY="Developer ID
+  Application: …" ./package.sh` signs it with your certificate; the script does not notarize.
+
+As on Windows, the bundled ffmpeg is **GPLv3**.
+
+The first stream asks for **screen recording** permission (System Settings > Privacy &
+Security): grant it, then quit and reopen the app. macOS also asks before recording the system
+sound. The picture is sent at most 1920 pixels on its longer side, in three layers (source, 720p,
+480p). Windows and video devices can be shared from Windows only.
+
+The command line works too (`cargo build --release --bin lynx-stream`, with `ffmpeg` installed);
+the permissions then belong to your terminal.
 
 ### 5. Go live
 
@@ -176,8 +186,8 @@ Server bandwidth is roughly the bitrate of the watched layer × number of viewer
 
 ## Known limits
 
-- Streaming needs Windows and an NVIDIA or AMD GPU, or an Apple Silicon Mac (screen only, no
-  window, H.264 only); watching needs Chrome or Edge.
+- Streaming needs Windows and an NVIDIA or AMD GPU, or an Apple Silicon Mac (whole screen only,
+  H.264 only); watching needs Chrome or Edge.
 - On a Mac, an output device that also records (some USB headsets) cannot have its sound captured:
   choose another with `--audio-device`.
 - Audio is everything the streamer PC plays, voice chats included: use headphones.

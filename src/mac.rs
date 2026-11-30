@@ -1,7 +1,11 @@
-//! macOS parts of the streamer: screen capture through ffmpeg's `avfoundation` and the sockets
-//! the encoded layers come back on.
+//! macOS parts of the streamer: screen capture through ffmpeg's `avfoundation`, the sockets
+//! the encoded layers come back on, and what the settings window asks the system for.
 
-use std::{io::IsTerminal, time::Duration};
+use std::{
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use tokio::{
@@ -13,6 +17,59 @@ use tokio::{
 unsafe extern "C" {
     safe fn CGPreflightScreenCaptureAccess() -> bool;
     safe fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+}
+
+/// Names of the screens for the settings window, in `--monitor` order (main screen first).
+pub fn screen_names() -> Vec<String> {
+    let mut count = 0;
+    // SAFETY: with room for no display only `count` is written.
+    let ok = unsafe { CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count) } == 0;
+    (0..if ok { count } else { 0 })
+        .map(|i| if i == 0 { "Schermo principale".to_string() } else { format!("Schermo {}", i + 1) })
+        .collect()
+}
+
+/// The program meant by the ffmpeg setting. Left at its default it is the copy inside the app,
+/// else the one in PATH, else Homebrew's: an app opened from the Finder has a bare PATH.
+pub fn find_ffmpeg(setting: &str) -> String {
+    if setting != "ffmpeg" {
+        return setting.to_string();
+    }
+    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let usual = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+    first_ffmpeg(beside.into_iter().chain(std::env::split_paths(&path)).chain(usual))
+        .unwrap_or_else(|| setting.to_string())
+}
+
+fn first_ffmpeg(dirs: impl Iterator<Item = PathBuf>) -> Option<String> {
+    dirs.map(|d| d.join("ffmpeg")).find(|p| p.is_file()).and_then(|p| p.into_os_string().into_string().ok())
+}
+
+/// Whether the app carries its own ffmpeg.
+pub fn ffmpeg_bundled() -> bool {
+    std::env::current_exe().is_ok_and(|p| p.with_file_name("ffmpeg").is_file())
+}
+
+/// System dialog to choose a .config file; `None` if cancelled.
+// shortcut: through osascript, which needs no Objective-C but freezes the window while the dialog
+// is up; use NSSavePanel if that bothers.
+pub fn pick_config(save: bool) -> Option<PathBuf> {
+    let ask = if save {
+        r#"choose file name with prompt "Esporta la configurazione di Lynx" default name "lynx.config""#
+    } else {
+        r#"choose file of type {"config"} with prompt "Importa una configurazione di Lynx""#
+    };
+    let out = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", &format!("POSIX path of ({ask})")])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let chosen = String::from_utf8(out.stdout).ok()?;
+    let chosen = Path::new(chosen.strip_suffix('\n').unwrap_or(&chosen));
+    // The dialog does not add the extension to a name typed without it.
+    Some(if save && chosen.extension().is_none() { chosen.with_extension("config") } else { chosen.to_path_buf() })
 }
 
 /// ffmpeg input options capturing screen `i` (0 = main screen).
@@ -34,8 +91,8 @@ pub async fn choose_screen(ffmpeg: &str, wanted: Option<usize>) -> Result<(usize
     // Without the permission ffmpeg waits for frames that never come.
     if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
         bail!(
-            "screen recording is not allowed: enable your terminal in System Settings > Privacy & \
-             Security > Screen & System Audio Recording, then quit and reopen it"
+            "screen recording is not allowed: enable Lynx Streamer (or your terminal) in System \
+             Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen it"
         );
     }
     let list = Command::new(ffmpeg)
@@ -92,4 +149,19 @@ pub fn layer_pipe(name: &str) -> Result<(String, impl Future<Output = std::io::R
         Ok(accepted?.0)
     };
     Ok((url, connected))
+}
+
+#[cfg(test)]
+#[test]
+fn ffmpeg_is_taken_from_the_first_folder_that_has_it() {
+    let root = std::env::temp_dir().join(format!("lynx-ffmpeg-{}", std::process::id()));
+    let (empty, full) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::create_dir_all(full.join("ffmpeg")).unwrap();
+    assert_eq!(first_ffmpeg([empty.clone(), full.clone()].into_iter()), None, "a folder is not a program");
+    std::fs::remove_dir(full.join("ffmpeg")).unwrap();
+    std::fs::write(full.join("ffmpeg"), "").unwrap();
+    assert_eq!(first_ffmpeg([empty, full.clone()].into_iter()), full.join("ffmpeg").to_str().map(String::from));
+    assert_eq!(find_ffmpeg("/some/other"), "/some/other", "a chosen program is left alone");
+    std::fs::remove_dir_all(root).unwrap();
 }

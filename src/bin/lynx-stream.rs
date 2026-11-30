@@ -5,7 +5,7 @@
 //! encoder directly, one ffmpeg per layer, read from its stdout as IVF (AV1: zero-latency
 //! framing) or Annex B (H.264).
 //! macOS video path (screen only): `avfoundation` -> CPU scaling -> VideoToolbox H.264, one ffmpeg
-//! for all layers, each read as Annex B from a Unix socket. No settings window.
+//! for all layers, each read as Annex B from a Unix socket.
 //! Audio: cpal (WASAPI or Core Audio; loopback of a playback device, or a recording device) -> a
 //! second ffmpeg (Opus 10 ms) -> QUIC datagrams.
 
@@ -26,10 +26,14 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
+    // No arguments (double click on the app): settings window.
+    if std::env::args_os().len() == 1 {
+        return gui::run();
+    }
     app::main()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[path = "../gui.rs"]
 mod gui;
 
@@ -452,23 +456,23 @@ mod app {
     use wtransport::{ClientConfig, Connection, Endpoint, VarInt, quinn, tls::Sha256Digest};
 
     #[cfg(windows)]
-    const CODECS: [&str; 2] = ["av1", "h264"];
+    pub(crate) const CODECS: [&str; 2] = ["av1", "h264"];
     #[cfg(windows)]
-    const ENCODERS: [&str; 2] = ["nvenc", "amf"];
+    pub(crate) const ENCODERS: [&str; 2] = ["nvenc", "amf"];
     // No Mac has an AV1 hardware encoder.
     #[cfg(target_os = "macos")]
-    const CODECS: [&str; 1] = ["h264"];
+    pub(crate) const CODECS: [&str; 1] = ["h264"];
     #[cfg(target_os = "macos")]
-    const ENCODERS: [&str; 1] = ["videotoolbox"];
+    pub(crate) const ENCODERS: [&str; 1] = ["videotoolbox"];
 
     #[cfg(windows)]
-    const DEFAULT_LAYERS: &str = "source,1080:10000,720:4000,480:1500";
+    pub(crate) const DEFAULT_LAYERS: &str = "source,1080:10000,720:4000,480:1500";
     // One layer fewer: see `mac_size`.
     #[cfg(target_os = "macos")]
-    const DEFAULT_LAYERS: &str = "source,720:4000,480:1500";
+    pub(crate) const DEFAULT_LAYERS: &str = "source,720:4000,480:1500";
 
     #[derive(Parser)]
-    #[command(about = "Lynx streamer: share your screen into a Lynx room. On Windows, without arguments: settings window")]
+    #[command(about = "Lynx streamer: share your screen into a Lynx room. Without arguments: settings window")]
     pub(crate) struct Args {
         /// Relay URL, e.g. https://stream.example.com:4433.
         // The port is the relay's: video goes over UDP straight to it, not through a web proxy.
@@ -648,6 +652,10 @@ mod app {
         #[cfg(all(windows, feature = "bundle-ffmpeg"))]
         if a.ffmpeg == "ffmpeg" {
             a.ffmpeg = bundled_ffmpeg().context("unpacking ffmpeg")?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            a.ffmpeg = mac::find_ffmpeg(&a.ffmpeg);
         }
         let (capture, sw, sh, fps) = select_capture(&a).await?;
         if a.preset == "auto" {

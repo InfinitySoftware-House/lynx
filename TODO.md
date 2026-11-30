@@ -10,7 +10,8 @@ Tra parentesi le parti toccate (un cambio al relay richiede di riavviarlo).
 - [ ] Provare sul sito vero: attivazione audio da link diretto, schermo intero, schermo che resta
       acceso, finestrella flottante con video in movimento.
 - [ ] Mac: provare la cattura vera dello schermo e dell'audio di sistema (finora provato solo con
-      un'immagine generata), colori e fluidità compresi.
+      un'immagine generata), colori e fluidità compresi. Nell'app anche i permessi, i dialoghi
+      Esporta/Importa e la diretta verso il server vero.
 - [ ] Confermare sulla scheda di acquisizione che il warning "Non-monotonic DTS" non ricompare.
 
 ## Da indagare
@@ -111,4 +112,4 @@ Annotati nel codice con `shortcut:`.
 - H.264: un fotogramma di latenza in più rispetto ad AV1.
 - Certificato self-signed (solo test): vale 14 giorni.
 - Spettatori solo su Chrome o Edge; streamer su Windows con GPU NVIDIA o AMD, oppure su Mac
-  (solo schermo, solo terminale, al massimo 1920 pixel di lato).
+  (solo schermo, al massimo 1920 pixel di lato).

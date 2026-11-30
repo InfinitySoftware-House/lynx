@@ -400,27 +400,40 @@ funziona; anche l'anteprima di una capture card per le console).
 
 ## Streamer su Mac (sperimentale)
 
-Solo uno schermo intero, solo da terminale, in H.264 sull'encoder hardware (VideoToolbox).
-Serve un Mac con Apple Silicon e, per l'audio di sistema, macOS 14.6 o successivo.
+Solo uno schermo intero, in H.264 sull'encoder hardware (VideoToolbox). Serve un Mac con Apple
+Silicon e, per l'audio di sistema, macOS 14.6 o successivo.
 
-Installa Rust con [rustup](https://rustup.rs), poi nella cartella del progetto:
+Sul Mac che compila installa Rust con [rustup](https://rustup.rs), poi nella cartella del
+progetto:
 
 ```sh
 brew install ffmpeg
-cargo build --release --bin lynx-stream
-LYNX_TOKEN="<token>" target/release/lynx-stream --server https://stream.tuodominio.it:443 --room gta6
+./package.sh
 ```
 
-Al primo avvio concedi al terminale il permesso di **registrazione dello schermo** (Impostazioni
-di Sistema > Privacy e sicurezza), poi chiudilo e riaprilo; macOS chiede conferma anche per
-registrare l'audio di sistema.
+Il risultato è `dist/Lynx Streamer.app` (con lo zip accanto): contiene ffmpeg, si apre con un
+doppio clic e si configura come su Windows. Se la dai ad altri:
+
+- funziona dalla versione di macOS delle librerie incluse in poi (lo script la stampa): Homebrew
+  compila per versioni recenti. Con `./package.sh /percorso/ffmpeg` se ne include un altro;
+- è firmata «ad hoc»: macOS chiede di confermarla in Impostazioni di Sistema > Privacy e
+  sicurezza, e richiede di nuovo i permessi a ogni nuova compilazione. Con
+  `SIGN_IDENTITY="Developer ID Application: …" ./package.sh` la firmi col tuo certificato; lo
+  script non la notarizza;
+- ffmpeg incluso è **GPLv3**, come su Windows.
+
+Al primo avvio della diretta concedi il permesso di **registrazione dello schermo**
+(Impostazioni di Sistema > Privacy e sicurezza), poi chiudi e riapri l'app; macOS chiede conferma
+anche per registrare l'audio di sistema.
 
 - L'immagine parte con il lato lungo di al massimo 1920 pixel, in tre layer (sorgente, 720p,
   480p): lo scaling avviene sulla CPU e un M1 Pro non regge 60 fps con layer più grandi.
-- `--monitor N` sceglie lo schermo (0 = principale). `--window` e `--video-device` funzionano
-  solo su Windows.
+- Finestre e dispositivi video si condividono solo da Windows.
 - Un dispositivo di uscita che registra anche (alcune cuffie USB) non si può catturare: scegline
-  un altro con `--audio-device`.
+  un altro come sorgente audio.
+- Le impostazioni sono in `~/Library/Application Support/Lynx/streamer.json`.
+- Da terminale: `cargo build --release --bin lynx-stream`, poi le stesse opzioni di Windows
+  (`--monitor N`, 0 = principale). Serve `ffmpeg` installato e i permessi vanno al terminale.
 
 ## Viewer
 

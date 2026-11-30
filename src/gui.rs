@@ -1,11 +1,9 @@
-//! Settings window, shown when lynx-stream is started without arguments. "Avvia" runs
+//! Settings window (Windows, macOS), shown when lynx-stream is started without arguments. "Avvia" runs
 //! this same exe with the chosen options as a child process and shows its log.
 
 use std::{
     collections::VecDeque,
-    ffi::OsString,
     io::{BufRead, BufReader, Read},
-    os::windows::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -17,6 +15,12 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Stroke, StrokeKind, TextStyle, pos2, vec2,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::{
+    ffi::OsString,
+    os::windows::{ffi::OsStringExt, process::CommandExt},
+};
+#[cfg(windows)]
 use windows_sys::Win32::{
     System::{Console::FreeConsole, Threading::CREATE_NO_WINDOW},
     UI::{
@@ -27,10 +31,15 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::app::AudioDevice;
+use crate::app::{AudioDevice, CODECS, DEFAULT_LAYERS, ENCODERS};
+#[cfg(target_os = "macos")]
+use crate::mac::pick_config;
 
 const MAX_MBPS: u32 = 80;
 const MAX_BUFFER_MS: u32 = 1000;
+
+const DEFAULT_AUDIO: &str =
+    if cfg!(windows) { "Predefinita di Windows (quello che senti)" } else { "Predefinita del Mac (quello che senti)" };
 
 /// Width of the right-hand panel with the stream's information and controls.
 const SIDE_WIDTH: f32 = 400.0;
@@ -112,11 +121,11 @@ impl Default for Settings {
             audio_name: String::new(),
             hear: true,
             fps: 60,
-            layers: "source,1080:10000,720:4000,480:1500".into(),
+            layers: DEFAULT_LAYERS.into(),
             max_mbps: 0,
             buffer_ms: 150,
-            codec: "av1".into(),
-            encoder: "nvenc".into(),
+            codec: CODECS[0].into(),
+            encoder: ENCODERS[0].into(),
             preset: "auto".into(),
             gop_sec: 2,
             audio_kbps: 128,
@@ -126,7 +135,27 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Drops what this system cannot do: a file can come from a PC with another one.
+    fn adapt(&mut self) {
+        if !CODECS.contains(&self.codec.as_str()) {
+            self.codec = CODECS[0].into();
+        }
+        if !ENCODERS.contains(&self.encoder.as_str()) {
+            self.encoder = ENCODERS[0].into();
+        }
+        // Only whole screens can be shared from a Mac.
+        if cfg!(target_os = "macos") {
+            (self.share_window, self.share_device) = (false, false);
+        }
+        self.find_window();
+    }
+
     /// Selects the window with the saved title, if one is open.
+    #[cfg(target_os = "macos")]
+    fn find_window(&mut self) {}
+
+    /// Selects the window with the saved title, if one is open.
+    #[cfg(windows)]
     fn find_window(&mut self) {
         self.hwnd = crate::app::windows().into_iter().find(|w| w.title == self.window_title).map_or(0, |w| w.handle);
     }
@@ -232,13 +261,17 @@ fn url_ok(url: &str) -> bool {
 }
 
 fn settings_path() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Lynx").join("streamer.json"))
+    #[cfg(windows)]
+    let base = PathBuf::from(std::env::var_os("APPDATA")?);
+    #[cfg(target_os = "macos")]
+    let base = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support");
+    Some(base.join("Lynx").join("streamer.json"))
 }
 
-// shortcut: passcode and token are saved in clear text in the user's profile; use DPAPI if the
-// PC is shared with people who must not see them.
+// shortcut: passcode and token are saved in clear text in the user's profile; use DPAPI or the
+// Keychain if the computer is shared with people who must not see them.
 fn save(s: &Settings) -> Result<()> {
-    let path = settings_path().context("APPDATA non impostata")?;
+    let path = settings_path().context("cartella delle impostazioni non trovata")?;
     std::fs::create_dir_all(path.parent().unwrap())?;
     write(s, &path)
 }
@@ -260,11 +293,12 @@ fn imported(bytes: &[u8], ffmpeg: &str) -> Result<Settings> {
     anyhow::ensure!(value.get("room").is_some() || value.get("server").is_some(), "non è una configurazione di Lynx");
     let mut s: Settings = serde_json::from_value(value).context("configurazione non valida")?;
     s.ffmpeg = ffmpeg.to_string();
-    s.find_window();
+    s.adapt();
     Ok(s)
 }
 
 /// Windows dialog to choose a .config file; `None` if cancelled.
+#[cfg(windows)]
 fn pick_config(save: bool) -> Option<PathBuf> {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let filter = wide("Configurazione Lynx (*.config)\0*.config\0Tutti i file\0*.*\0");
@@ -349,6 +383,7 @@ struct App {
     screens: Vec<String>,
     /// Refreshed each time the audio menu is opened.
     devices: Vec<AudioDevice>,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     videos: Videos,
     child: Option<Child>,
     log: Log,
@@ -370,15 +405,14 @@ impl App {
         if let Err(e) = save(&self.s) {
             push(&self.log, format!("impostazioni non salvate: {e:#}"));
         }
-        let mut child = self
-            .s
-            .command(&std::env::current_exe()?)
+        let mut command = self.s.command(&std::env::current_exe()?);
+        command
             .stdin(Stdio::piped()) // closing it is the stop signal, also if this window dies
             .stdout(if self.s.share_device { Stdio::piped() } else { Stdio::null() })
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .context("avvio dello streamer")?;
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let mut child = command.spawn().context("avvio dello streamer")?;
         self.frame = Frame::default();
         if let Some(out) = child.stdout.take() {
             let (frame, ctx) = (self.frame.clone(), ctx.clone());
@@ -409,17 +443,30 @@ impl App {
         self.share(ui);
         let s = &mut self.s;
         let devices = &mut self.devices;
+        #[cfg(windows)]
         let videos = &self.videos;
         let screens = &self.screens;
         card(ui, "Sorgente video", |ui| {
-            let mut kind = if s.share_device { 2 } else { u8::from(s.share_window) };
-            segmented(ui, &mut kind, ["Schermo", "Finestra", "Dispositivo"]);
-            (s.share_window, s.share_device) = (kind == 1, kind == 2);
-            if s.share_device {
+            // A Mac only shares screens: no kind to choose.
+            #[cfg(windows)]
+            {
+                let mut kind = if s.share_device { 2 } else { u8::from(s.share_window) };
+                segmented(ui, &mut kind, ["Schermo", "Finestra", "Dispositivo"]);
+                (s.share_window, s.share_device) = (kind == 1, kind == 2);
+            }
+            #[cfg(windows)]
+            let other = if s.share_device {
                 video_picker(ui, s, videos);
+                true
             } else if s.share_window {
                 window_picker(ui, s);
+                true
             } else {
+                false
+            };
+            #[cfg(target_os = "macos")]
+            let other = false;
+            if !other {
                 let label = caption(ui, "Schermo");
                 s.monitor = if s.monitor < screens.len() { s.monitor } else { 0 };
                 egui::ComboBox::from_id_salt("screen")
@@ -464,14 +511,20 @@ impl App {
             card(ui, "", |ui| {
                 egui::Grid::new("numbers").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                     number(ui, "FPS", &mut s.fps, 1..=240);
-                    choice(ui, "Codec", &mut s.codec, &["av1", "h264"]);
-                    choice(ui, "Encoder", &mut s.encoder, &["nvenc", "amf"]);
-                    choice(ui, "Preset NVENC", &mut s.preset, &["auto", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
+                    choice(ui, "Codec", &mut s.codec, &CODECS);
+                    choice(ui, "Encoder", &mut s.encoder, &ENCODERS);
+                    if cfg!(windows) {
+                        choice(ui, "Preset NVENC", &mut s.preset, &["auto", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
+                    }
                     number(ui, "Keyframe ogni (s)", &mut s.gop_sec, 1..=10);
                     number(ui, "Audio kbps", &mut s.audio_kbps, 16..=510);
                 });
                 text(ui, "Layer (kbps)", &mut s.layers, "source,1080:10000", false);
-                let ffmpeg = if cfg!(feature = "bundle-ffmpeg") { "ffmpeg (incluso)" } else { "ffmpeg" };
+                #[cfg(windows)]
+                let bundled = cfg!(feature = "bundle-ffmpeg");
+                #[cfg(target_os = "macos")]
+                let bundled = crate::mac::ffmpeg_bundled();
+                let ffmpeg = if bundled { "ffmpeg (incluso)" } else { "ffmpeg" };
                 text(ui, ffmpeg, &mut s.ffmpeg, "ffmpeg", false);
             });
         });
@@ -658,7 +711,7 @@ impl App {
         let audio = if !s.audio {
             "spento".to_string()
         } else if s.audio_device.is_empty() {
-            "predefinita di Windows".to_string()
+            if cfg!(windows) { "predefinita di Windows" } else { "predefinita del Mac" }.to_string()
         } else {
             s.audio_name.clone()
         };
@@ -729,6 +782,7 @@ impl App {
     }
 }
 
+#[cfg(windows)]
 fn window_picker(ui: &mut egui::Ui, s: &mut Settings) {
     let label = caption(ui, "Finestra");
     let chosen = if s.hwnd == 0 { "scegli…".to_string() } else { s.window_title.clone() };
@@ -751,9 +805,11 @@ fn window_picker(ui: &mut egui::Ui, s: &mut Settings) {
 }
 
 /// Video devices, searched in the background because it means running ffmpeg.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[derive(Clone, Default)]
 struct Videos(Arc<Mutex<VideoList>>);
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[derive(Default)]
 struct VideoList {
     searching: bool,
@@ -761,6 +817,7 @@ struct VideoList {
     found: Option<Result<Vec<(String, String)>, String>>,
 }
 
+#[cfg(windows)]
 impl Videos {
     fn search(&self, ffmpeg: &str, ctx: &egui::Context) {
         if std::mem::replace(&mut self.0.lock().unwrap().searching, true) {
@@ -775,6 +832,7 @@ impl Videos {
     }
 }
 
+#[cfg(windows)]
 fn video_picker(ui: &mut egui::Ui, s: &mut Settings, videos: &Videos) {
     let label = caption(ui, "Dispositivo");
     let chosen = if s.video_device.is_empty() { "scegli…".to_string() } else { s.video_name.clone() };
@@ -811,10 +869,9 @@ fn video_picker(ui: &mut egui::Ui, s: &mut Settings, videos: &Videos) {
 }
 
 fn audio_picker(ui: &mut egui::Ui, s: &mut Settings, devices: &mut Vec<AudioDevice>) {
-    const DEFAULT: &str = "Predefinita di Windows (quello che senti)";
     let label = |d: &AudioDevice| format!("{} · {}", if d.input { "Ingresso" } else { "Uscita" }, d.name);
     let chosen = if s.audio_device.is_empty() {
-        DEFAULT.to_string()
+        DEFAULT_AUDIO.to_string()
     } else {
         devices.iter().find(|d| d.id == s.audio_device).map_or_else(|| format!("{} (non collegata)", s.audio_name), label)
     };
@@ -824,7 +881,7 @@ fn audio_picker(ui: &mut egui::Ui, s: &mut Settings, devices: &mut Vec<AudioDevi
         .width(ui.available_width())
         .truncate()
         .show_ui(ui, |ui| {
-            if ui.selectable_label(s.audio_device.is_empty(), DEFAULT).clicked() {
+            if ui.selectable_label(s.audio_device.is_empty(), DEFAULT_AUDIO).clicked() {
                 s.audio_device.clear();
                 s.audio_name.clear();
             }
@@ -866,6 +923,7 @@ fn hint(ui: &mut egui::Ui, what: &str) {
 }
 
 /// One choice out of three, side by side.
+#[cfg(windows)]
 fn segmented(ui: &mut egui::Ui, value: &mut u8, names: [&str; 3]) {
     egui::Frame::new().fill(FIELD).corner_radius(10).inner_margin(3).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -973,8 +1031,13 @@ impl eframe::App for App {
         let stage = egui::Frame::new().fill(BG).inner_margin(Margin { left: 20, right: 12, top: 4, bottom: 14 });
         egui::CentralPanel::default().frame(stage).show(ui, |ui| self.stage(ui));
     }
+
+    fn on_exit(&mut self) {
+        let _ = save(&self.s);
+    }
 }
 
+// Both: quitting a Mac app may end the process without dropping it.
 impl Drop for App {
     fn drop(&mut self) {
         let _ = save(&self.s);
@@ -985,17 +1048,41 @@ fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
-/// Dark theme matching the viewer page, with the Windows interface font.
+/// The system's interface font in its two weights: (name, file, weight of a variable font).
+fn system_fonts() -> [(&'static str, PathBuf, Option<f32>, FontFamily); 2] {
+    let semibold = FontFamily::Name("semibold".into());
+    #[cfg(windows)]
+    {
+        let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+        [
+            ("regular", dir.join("segoeui.ttf"), None, FontFamily::Proportional),
+            ("semibold", dir.join("seguisb.ttf"), None, semibold),
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let file = PathBuf::from("/System/Library/Fonts/SFNS.ttf");
+        [
+            ("regular", file.clone(), Some(400.0), FontFamily::Proportional),
+            ("semibold", file, Some(600.0), semibold),
+        ]
+    }
+}
+
+/// Dark theme matching the viewer page, with the system's interface font.
 fn style(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.insert(FontFamily::Name("semibold".into()), fallback);
-    for (file, family) in [("segoeui.ttf", FontFamily::Proportional), ("seguisb.ttf", FontFamily::Name("semibold".into()))] {
+    for (name, file, weight, family) in system_fonts() {
         // Missing font: the built-in one stays.
-        if let Ok(bytes) = std::fs::read(dir.join(file)) {
-            fonts.font_data.insert(file.into(), Arc::new(egui::FontData::from_owned(bytes)));
-            fonts.families.entry(family).or_default().insert(0, file.into());
+        if let Ok(bytes) = std::fs::read(file) {
+            let mut data = egui::FontData::from_owned(bytes);
+            if let Some(weight) = weight {
+                data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
+            }
+            fonts.font_data.insert(name.into(), Arc::new(data));
+            fonts.families.entry(family).or_default().insert(0, name.into());
         }
     }
     ctx.set_fonts(fonts);
@@ -1047,9 +1134,12 @@ fn window() -> Result<()> {
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    // Preselect the window shared last time.
-    s.find_window();
+    // Also preselects the window shared last time.
+    s.adapt();
+    #[cfg(windows)]
     let screens = crate::app::monitors().iter().enumerate().map(|(i, m)| format!("[{i}] {m}")).collect();
+    #[cfg(target_os = "macos")]
+    let screens = crate::mac::screen_names();
     let devices = crate::app::audio_devices();
     let app = App {
         s,
@@ -1066,10 +1156,11 @@ fn window() -> Result<()> {
         copied: None,
         share_password: false,
     };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 720.0]).with_min_inner_size([900.0, 560.0]),
-        ..Default::default()
-    };
+    let viewport = egui::ViewportBuilder::default().with_inner_size([1200.0, 720.0]).with_min_inner_size([900.0, 560.0]);
+    // An empty icon leaves the Dock the app's own: without it eframe puts its logo there.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(egui::IconData::default());
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "Lynx streamer",
         options,
@@ -1077,7 +1168,10 @@ fn window() -> Result<()> {
             style(&cc.egui_ctx);
             // The window is up: drop the console that a double click opened.
             // SAFETY: no arguments, nothing in this process writes to the console afterwards.
-            unsafe { FreeConsole() };
+            #[cfg(windows)]
+            unsafe {
+                FreeConsole()
+            };
             Ok(Box::new(app))
         }),
     )
@@ -1088,8 +1182,12 @@ pub fn run() -> Result<()> {
     let r = window();
     if let Err(e) = &r {
         // Keep a double-clicked console open long enough to read why.
-        eprintln!("finestra non disponibile: {e:#}\nPremi Invio per chiudere.");
-        let _ = std::io::stdin().read_line(&mut String::new());
+        eprintln!("finestra non disponibile: {e:#}");
+        #[cfg(windows)]
+        {
+            eprintln!("Premi Invio per chiudere.");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
     }
     r
 }
@@ -1104,6 +1202,19 @@ mod tests {
         Settings { room: "r".into(), server: "https://h:1".into(), token: "tok".into(), ..Default::default() }
     }
 
+    #[test]
+    fn settings_from_another_system_are_adapted() {
+        let json = r#"{"room":"r","codec":"x","encoder":"y","share_device":true,"video_device":"d"}"#;
+        let s = imported(json.as_bytes(), "ffmpeg").unwrap();
+        assert_eq!((s.codec.as_str(), s.encoder.as_str()), (CODECS[0], ENCODERS[0]));
+        assert_eq!(s.share_device, cfg!(windows), "a Mac shares screens only");
+        let c = Settings { room: "r".into(), ..ready() }.command(Path::new("x"));
+        let line = ["x".into(), "--token=tok".into()].into_iter().chain(c.get_args().map(|a| a.to_os_string()));
+        assert!(crate::app::Args::try_parse_from::<_, std::ffi::OsString>(line).is_ok(), "the defaults can start");
+    }
+
+    // Shares a window and a video device: Windows only.
+    #[cfg(windows)]
     #[test]
     fn window_settings_are_valid_command_line() {
         let s = Settings {
