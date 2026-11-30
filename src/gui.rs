@@ -44,6 +44,10 @@ const DEFAULT_AUDIO: &str =
     if cfg!(windows) { "Predefinita di Windows (quello che senti)" } else { "Predefinita del Mac (quello che senti)" };
 const DEFAULT_MIC: &str = if cfg!(windows) { "Predefinito di Windows" } else { "Predefinito del Mac" };
 
+/// The app's icon, drawn from `macos/icon.svg`:
+/// `sips -s format png -z 128 128 macos/icon.svg --out assets/icon.png`.
+const ICON: &[u8] = include_bytes!("../assets/icon.png");
+
 /// Width of the right-hand panel with the stream's information and controls.
 const SIDE_WIDTH: f32 = 400.0;
 
@@ -407,6 +411,8 @@ fn clock(d: Duration) -> String {
 
 struct App {
     s: Settings,
+    /// The icon beside the name, once the window is up.
+    logo: Option<egui::TextureHandle>,
     screens: Vec<String>,
     /// Refreshed each time the audio menu is opened.
     devices: Vec<AudioDevice>,
@@ -1103,6 +1109,9 @@ impl eframe::App for App {
         let bar = |top, bottom| egui::Frame::new().fill(BG).inner_margin(Margin { left: 20, right: 20, top, bottom });
         egui::Panel::top("header").frame(bar(16, 8)).show_separator_line(false).show(ui, |ui| {
             ui.horizontal(|ui| {
+                if let Some(logo) = &self.logo {
+                    ui.add(egui::Image::new((logo.id(), vec2(40.0, 40.0))));
+                }
                 ui.label(RichText::new("Lynx Studio").font(semibold(24.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (color, state) = match &self.child {
@@ -1233,6 +1242,10 @@ fn style(ctx: &egui::Context) {
     });
 }
 
+fn icon() -> Result<egui::IconData> {
+    eframe::icon_data::from_png_bytes(ICON).context("icona non leggibile")
+}
+
 fn window() -> Result<()> {
     let mut s: Settings = settings_path()
         .and_then(|p| std::fs::read(p).ok())
@@ -1245,8 +1258,9 @@ fn window() -> Result<()> {
     #[cfg(target_os = "macos")]
     let screens = crate::mac::screen_names();
     let devices = crate::app::audio_devices();
-    let app = App {
+    let mut app = App {
         s,
+        logo: None,
         screens,
         devices,
         videos: Videos::default(),
@@ -1264,12 +1278,18 @@ fn window() -> Result<()> {
     // An empty icon leaves the Dock the app's own: without it eframe puts its logo there.
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_icon(egui::IconData::default());
+    // Title bar and taskbar.
+    #[cfg(windows)]
+    let viewport = viewport.with_icon(icon()?);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "Lynx Studio",
         options,
         Box::new(|cc| {
             style(&cc.egui_ctx);
+            let icon = icon()?;
+            let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+            app.logo = Some(cc.egui_ctx.load_texture("logo", image, egui::TextureOptions::LINEAR));
             // The window is up: drop the console that a double click opened.
             // SAFETY: no arguments, nothing in this process writes to the console afterwards.
             #[cfg(windows)]
@@ -1392,6 +1412,12 @@ mod tests {
         assert_eq!(voice.mic_device.as_deref(), Some("m"));
         let off = parsed(Settings { mic_device: "m".into(), ..ready() });
         assert!(off.mic_device.is_none(), "a remembered device does not turn the microphone on");
+    }
+
+    #[test]
+    fn the_icon_can_be_read() {
+        let icon = icon().unwrap();
+        assert_eq!((icon.width, icon.height, icon.rgba.len()), (128, 128, 128 * 128 * 4));
     }
 
     #[test]
