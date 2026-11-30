@@ -22,8 +22,7 @@ first. Ideas to start from are in [TODO.md](TODO.md) (Italian).
 without re-encoding. LiveKit and mediasoup do that over WebRTC, so adopting one would mean
 replacing the transport end to end: the streamer's publisher, the viewer's player, passcodes and
 the room list, plus a second service to run. The gain would be viewers on browsers without
-WebTransport and WebCodecs, bandwidth estimation, and pausing layers nobody watches. Revisit if one
-of those becomes necessary.
+WebTransport and WebCodecs, and bandwidth estimation. Revisit if one of those becomes necessary.
 
 ## Build and test
 
