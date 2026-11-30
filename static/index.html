@@ -216,8 +216,8 @@
         <button id="mute" type="button"><svg class="i" aria-hidden="true"><use href="#i-volume"/></svg></button>
         <input id="vol" type="range" min="0" max="1" step="0.05" aria-label="Volume">
         <span class="grow"></span>
-        <input id="sharp" type="range" min="0" max="1" step="0.05" aria-label="Nitidezza FSR" title="Nitidezza FSR" hidden>
-        <button id="fsrbtn" type="button" aria-label="Upscaling FSR 1" title="Upscaling FSR 1 (U)" aria-pressed="false">FSR</button>
+        <input id="sharp" type="range" min="0" max="1" step="0.05" aria-label="Nitidezza" title="Quanto rendere nitida l'immagine" hidden>
+        <button id="fsrbtn" type="button" aria-label="Nitido" title="Nitido: quando il video è mostrato più grande di come arriva, lo ingrandisce con bordi e testi più definiti. Usa la scheda grafica di questo dispositivo (più batteria), non la rete. Tasto U" aria-pressed="false">Nitido</button>
         <select id="layer" aria-label="Qualità" title="Qualità"><option value="">Auto</option></select>
         <button id="statsbtn" type="button" aria-label="Statistiche" title="Statistiche (I)" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-stats"/></svg></button>
         <button id="pipbtn" type="button" aria-label="Finestrella flottante" title="Finestrella flottante (P)"><svg class="i" aria-hidden="true"><use href="#i-pip"/></svg></button>
@@ -883,10 +883,10 @@ function upscale(source = canvas) {
   const ready = fsrOn && fsr && !gl.isContextLost();
   const active = ready && picture && k > 1.001;
   view.hidden = !active;
-  fsrNote = !fsrOn ? '' : !ready ? 'FSR non disponibile' : picture && !active ? 'FSR fermo: video non ingrandito' : '';
+  fsrNote = !fsrOn ? '' : !ready ? 'Nitido non disponibile' : picture && !active ? 'Nitido fermo: video non ingrandito' : '';
   if (!active) return;
   const ow = Math.round(w * k), oh = Math.round(h * k);
-  fsrNote = `FSR ${w}×${h} → ${ow}×${oh}`;
+  fsrNote = `Nitido ${w}×${h} → ${ow}×${oh}`;
   if (view.width !== box[0] || view.height !== box[1]) { view.width = box[0]; view.height = box[1]; }
 
   // EASU: the video into a texture of the size it is shown at.
@@ -921,7 +921,7 @@ function setFsr(on) {
     try { fsr = buildFsr(); } catch (e) { console.warn('fsr', e); }
     if (!fsr && !gl?.isContextLost()) { // the plain video stays
       $('#fsrbtn').disabled = true;
-      $('#fsrbtn').title = 'FSR non disponibile in questo browser';
+      $('#fsrbtn').title = 'Nitido non disponibile in questo browser';
     }
   }
   fsrOn = on && !!fsr;

@@ -32,9 +32,9 @@ The streaming app, **Lynx Studio**, and the viewer page are currently in Italian
 - **Audio** over QUIC datagrams, each packet also carrying the previous one. System sound and
   microphone are separate tracks, each with its own volume; the viewer mixes them.
 - **AV1** by default (10-bit on NVENC), H.264 as a fallback.
-- **FSR 1**, optional, on the viewer's side: when the picture is shown larger than it arrives, the
+- **Nitido**, optional, on the viewer's side: when the picture is shown larger than it arrives, the
   page can upscale and sharpen it on the viewer's GPU with AMD FidelityFX Super Resolution 1. Off
-  by default; the **FSR** button or `U` turns it on, and a slider sets the sharpness.
+  by default; the **Nitido** button or `U` turns it on, and a slider sets the sharpness.
 
 ## Self-hosting
 

@@ -474,7 +474,7 @@ flottante (`P`), modalità teatro (`T`), schermo intero (`F` o doppio clic); `M`
 su/giù per il volume. Volume e qualità vengono ricordati dal browser, e lo schermo resta
 acceso mentre si guarda.
 
-**FSR** (o `U`) accende AMD FidelityFX Super Resolution 1: quando il video è mostrato più grande
+**Nitido** (o `U`) accende AMD FidelityFX Super Resolution 1: quando il video è mostrato più grande
 di come arriva, la pagina lo ingrandisce e lo rende più nitido sulla GPU di chi guarda, con un
 cursore per la nitidezza. È spento di default perché usa GPU e batteria; la scelta viene
 ricordata. Senza WebGL 2 con accelerazione hardware resta il video normale, e anche la
