@@ -30,8 +30,8 @@ Misurare prima di cambiare, soprattutto il buffer.
       scartato e il viewer lo aspettava a lungo. (relay `Room::cache` e `Fwd::on_packet`, pagina)
 - [ ] **P** Saltare dopo un timeout breve il buco lasciato da un fotogramma perso per strada: oggi
       il viewer aspetta fino a 120 fotogrammi. (pagina)
-- [ ] **M** Non caricare i livelli che nessuno guarda: il relay lo dice allo streamer, che oggi li
-      invia sempre tutti. (relay, streamer)
+- [x] **M** Non caricare i livelli che nessuno guarda. (relay, streamer)
+- [ ] **M** Spegnere anche gli encoder dei livelli in pausa: oggi lavorano comunque. (streamer)
 - [ ] **P** Fotogrammi scartati in silenzio quando la coda di invio è piena: il numero di sequenza
       è assegnato dopo, quindi nessuno nota il buco e l'immagine si corrompe fino al keyframe
       successivo. Segnalare lo scarto e ripartire da un keyframe. (streamer `read_layer`)
