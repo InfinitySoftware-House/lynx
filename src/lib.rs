@@ -6,12 +6,18 @@
 //!   stale frames can be reset individually).
 //! - Audio: one QUIC datagram per Opus packet, carrying the previous packet too
 //!   (`[u16 BE len(cur)][cur][prev]`) so a single loss is recovered without retransmit.
+//!   `layer` is the track (`AUDIO_SYSTEM`, `AUDIO_MIC`), each with its own `seq`: the viewer
+//!   mixes the tracks it receives.
 //! - Control: bidi stream with `[u32 BE len][json]` messages.
 
 pub const HEADER_LEN: usize = 16;
 pub const KIND_VIDEO: u8 = 1;
 pub const KIND_AUDIO: u8 = 2;
 pub const FLAG_KEY: u8 = 1;
+/// Audio track of the shared sound: what the computer plays, or the device chosen in its place.
+pub const AUDIO_SYSTEM: u8 = 0;
+/// Audio track of the microphone, sent beside the shared sound.
+pub const AUDIO_MIC: u8 = 1;
 /// Upper bound for one encoded frame (a 4K keyframe is well under this).
 pub const MAX_FRAME: usize = 16 << 20;
 

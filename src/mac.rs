@@ -91,7 +91,7 @@ pub async fn choose_screen(ffmpeg: &str, wanted: Option<usize>) -> Result<(usize
     // Without the permission ffmpeg waits for frames that never come.
     if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
         bail!(
-            "screen recording is not allowed: enable Lynx Streamer (or your terminal) in System \
+            "screen recording is not allowed: enable Lynx Studio (or your terminal) in System \
              Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen it"
         );
     }

@@ -235,7 +235,8 @@ let room = '', password = '', rooms = []; // room '' = the home page
 let wt = null, init = null, ctlWriter = null;
 let session = 0; // bumped on join and leave, so an abandoned connect loop stops
 let vdec = null, curLayer = -1, needKey = true, expect = 0, pending = new Map(), shown = [], lastShow = 0;
-let actx = null, gain = null, adec = null, aNext = 0, aExpect = -1;
+let actx = null, gain = null;
+let atracks = []; // audio tracks received (0 system sound, 1 microphone): { dec, next, expect }
 const st = { bytes: 0, frames: 0, resets: 0 };
 
 /** Choices remembered between visits; storage can be unavailable (private windows, blocked). */
@@ -342,9 +343,9 @@ function stop() {
   wt = null; ctlWriter = null; init = null;
   closePip(); letSleep();
   flushBuffer(); resetVideo(); ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (adec && adec.state !== 'closed') adec.close();
+  resetAudio();
   if (actx) actx.close();
-  actx = gain = adec = null; aNext = 0; aExpect = -1;
+  actx = gain = null;
   $('#layer').length = 1; $('#layer').value = ''; $('#layer').options[0].text = 'Auto';
   $('#stats').textContent = '';
   $('#unmute').hidden = true;
@@ -395,7 +396,7 @@ async function connect(id) {
       await t.closed;
     } catch (e) { console.warn(e); }
     if (id !== session) return;
-    flushBuffer(); resetVideo(); init = null; ctlWriter = null; aExpect = -1;
+    flushBuffer(); resetVideo(); resetAudio(); init = null; ctlWriter = null;
     msg('Disconnesso, riprovo…', true, true);
     await new Promise(r => setTimeout(r, 2000));
   }
@@ -594,7 +595,7 @@ async function readControl(t) {
 }
 
 function onInit(i) {
-  init = i; flushBuffer(); resetVideo(); aExpect = -1; aNext = 0;
+  init = i; flushBuffer(); resetVideo(); resetAudio();
   delay = Math.min(1000, (i && i.buffer_ms) || 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const sel = $('#layer'), layers = i ? i.layers : [];
@@ -752,8 +753,14 @@ async function readDatagrams(t) {
   }
 }
 
-function makeAdec() {
-  adec = new AudioDecoder({
+function resetAudio() {
+  for (const a of atracks) if (a && a.dec && a.dec.state !== 'closed') a.dec.close();
+  atracks = [];
+}
+
+/** Decoder of one track. Each is scheduled on its own, and the browser mixes them. */
+function makeAdec(a) {
+  a.dec = new AudioDecoder({
     output: ad => {
       // While suspended its clock stands still: scheduled sound would all play at once later.
       if (!actx || actx.state !== 'running') { ad.close(); return; }
@@ -762,13 +769,13 @@ function makeAdec() {
       ad.close();
       const now = actx.currentTime;
       const lead = 0.05 + delay / 1000; // same extra delay as the video, to stay in sync
-      if (aNext < now + 0.01 || aNext > now + lead + 0.2) aNext = now + lead; // underrun or drift: re-anchor
-      const src = actx.createBufferSource(); src.buffer = buf; src.connect(gain); src.start(aNext);
-      aNext += buf.duration;
+      if (a.next < now + 0.01 || a.next > now + lead + 0.2) a.next = now + lead; // underrun or drift: re-anchor
+      const src = actx.createBufferSource(); src.buffer = buf; src.connect(gain); src.start(a.next);
+      a.next += buf.duration;
     },
-    error: e => { console.warn('audio', e); adec = null; },
+    error: e => { console.warn('audio', e); a.dec = null; },
   });
-  adec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+  a.dec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
 }
 function copyPlane(ad, c) {
   const out = new Float32Array(ad.numberOfFrames);
@@ -779,12 +786,14 @@ function copyPlane(ad, c) {
 function onAudio(b) {
   const h = header(b), dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const len = dv.getUint16(16), cur = b.subarray(18, 18 + len), prev = b.subarray(18 + len);
-  if (aExpect >= 0 && h.seq < aExpect && aExpect - h.seq < 1000) return;
-  if (!adec || adec.state === 'closed') makeAdec();
-  if (h.seq === aExpect + 1 && prev.length)  // exactly one packet lost: recover it from redundancy
-    adec.decode(new EncodedAudioChunk({ type: 'key', timestamp: h.ts - 10000, data: prev }));
-  adec.decode(new EncodedAudioChunk({ type: 'key', timestamp: h.ts, data: cur }));
-  aExpect = h.seq + 1;
+  if (h.layer > 1) return;
+  const a = atracks[h.layer] ||= { dec: null, next: 0, expect: -1 };
+  if (a.expect >= 0 && h.seq < a.expect && a.expect - h.seq < 1000) return;
+  if (!a.dec || a.dec.state === 'closed') makeAdec(a);
+  if (h.seq === a.expect + 1 && prev.length)  // exactly one packet lost: recover it from redundancy
+    a.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: h.ts - 10000, data: prev }));
+  a.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: h.ts, data: cur }));
+  a.expect = h.seq + 1;
 }
 
 /** Browsers keep sound off until the page is clicked or a key pressed. */
