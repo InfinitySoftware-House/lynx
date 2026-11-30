@@ -141,7 +141,8 @@ Non contiene indirizzo né token.
 
 ### 6. Configura Lynx Studio
 
-Apri `lynx-studio.exe` con un doppio clic. Nella sezione **Server**, in fondo al pannello:
+Apri `lynx-studio.exe` con un doppio clic. Il pannello a destra ha quattro sezioni: **Stanza**,
+**Video**, **Audio** e **Server**. In **Server**:
 
 | Campo | Cosa scrivere |
 |---|---|
@@ -149,21 +150,25 @@ Apri `lynx-studio.exe` con un doppio clic. Nella sezione **Server**, in fondo al
 | Token | il valore copiato al passo 3 |
 | Pagina per chi guarda | vuoto (serve solo [con nginx](#server-che-ha-già-nginx)) |
 
-Poi, dall'alto:
+Poi, nelle altre sezioni:
 
 1. **Stanza**: un nome (lettere, numeri, `-`, `_`) e, consigliato, un passcode per chi guarda.
-2. **Sorgente video**: schermo, finestra oppure dispositivo (webcam, scheda di acquisizione).
-3. **Audio di sistema**: lascia quello predefinito di Windows o scegli un altro ingresso o
+2. **Video**, Sorgente video: schermo, finestra oppure dispositivo (webcam, scheda di acquisizione).
+3. **Audio**, Audio di sistema: lascia quello predefinito di Windows o scegli un altro ingresso o
    uscita. **Microfono** (spento di default) aggiunge la tua voce. Ognuno ha il suo volume.
-4. **Qualità**: parti con bitrate `auto`. Lynx Studio invia solo i livelli guardati più il più
-   piccolo; nel caso peggiore, la somma di tutti: a 1080p quasi 16 Mbps. Con una linea più lenta
-   abbassa il bitrate massimo e riduci i **Layer** nelle impostazioni avanzate, per esempio
+4. **Video**, Qualità: parti con bitrate `auto`. Lynx Studio invia solo i livelli guardati più
+   il più piccolo; nel caso peggiore, la somma di tutti: a 1080p quasi 16 Mbps. Con una linea più
+   lenta abbassa il bitrate massimo e riduci i **Layer** nelle impostazioni avanzate, per esempio
    `source:5000,480:1200`.
-5. GPU AMD: nelle impostazioni avanzate scegli encoder `amf`. GPU senza encoder AV1: codec
+5. GPU AMD: in **Video**, Impostazioni avanzate, scegli encoder `amf`. GPU senza encoder AV1: codec
    `h264`.
 
 Premi **Vai in diretta**. Lo stato in alto diventa **In diretta** quando il relay accetta la
 connessione.
+
+La finestra mostra ciò che stai per mandare e, in diretta, ciò che mandi. **Nascondi
+anteprima** (o la spunta in **Video**) la nasconde; se è nascosta quando vai in diretta non
+viene proprio prodotta, e il computer lavora un po' di meno.
 
 ### 7. Condividi e guarda
 
@@ -291,8 +296,8 @@ Doppio clic: si apre la finestra con tutte le impostazioni, salvate in
 
 La finestra ha a sinistra l'anteprima grande e a destra il pannello con stanza, link e
 impostazioni. **Vai in diretta** avvia la trasmissione; mentre sei in onda il pannello mostra il
-link da condividere (copia, WhatsApp, Telegram, apri) e i dati dello stream. L'anteprima c'è solo
-per webcam e schede di acquisizione; per schermi e finestre si guarda la stanza dal browser.
+link da condividere (copia, WhatsApp, Telegram, apri) e i dati dello stream. L'anteprima
+mostra schermo, finestra o dispositivo condiviso (30 fps).
 L'anteprima va a schermo intero con il suo pulsante, con `F` o con un doppio clic; `Esc` per
 uscire.
 

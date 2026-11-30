@@ -177,6 +177,36 @@ fn wav_header(tag: u16, rate: u32, ch: u16, bytes: u16) -> Vec<u8> {
     h
 }
 
+/// Longest side of a preview picture: more costs too much to move between processes.
+const PREVIEW_MAX: u32 = 2560;
+
+/// Size of the preview of a `w` x `h` source: the source's own up to `PREVIEW_MAX`, even sides.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn preview_size(w: u32, h: u32) -> (u32, u32) {
+    let k = (f64::from(PREVIEW_MAX) / f64::from(w.max(h))).min(1.0);
+    let even = |v: u32| ((f64::from(v) * k).round() as u32 & !1).max(2);
+    (even(w), even(h))
+}
+
+/// What the preview's output starts with, before the RGBA pictures: their size.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn preview_header(w: u32, h: u32) -> [u8; 12] {
+    let mut out = *b"LXPV\0\0\0\0\0\0\0\0";
+    out[4..8].copy_from_slice(&w.to_le_bytes());
+    out[8..].copy_from_slice(&h.to_le_bytes());
+    out
+}
+
+/// The size in a `preview_header`.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn read_preview_header(header: &[u8; 12]) -> Option<(u32, u32)> {
+    let side = |at: usize| {
+        let v = u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+        (1..=PREVIEW_MAX).contains(&v).then_some(v)
+    };
+    header.starts_with(b"LXPV").then(|| Some((side(4)?, side(8)?)))?
+}
+
 /// Highest volume of an audio track, in percent of the captured level.
 const MAX_VOLUME: u32 = 200;
 
@@ -414,6 +444,18 @@ mod tests {
     }
 
     #[test]
+    fn preview_keeps_the_source_size_up_to_a_limit() {
+        assert_eq!(preview_size(1920, 1246), (1920, 1246));
+        assert_eq!(preview_size(3840, 2160), (2560, 1440));
+        assert_eq!(preview_size(1440, 2561), (1438, 2560));
+        assert_eq!(preview_size(901, 551), (900, 550));
+        assert_eq!(read_preview_header(&preview_header(1920, 1246)), Some((1920, 1246)));
+        assert_eq!(read_preview_header(&preview_header(0, 10)), None);
+        assert_eq!(read_preview_header(&preview_header(100_000, 10)), None);
+        assert_eq!(read_preview_header(b"RIFF\0\0\0\0\0\0\0\0"), None);
+    }
+
+    #[test]
     fn volume_scales_every_sample_format() {
         let i16s = |v: [i16; 3]| v.map(i16::to_ne_bytes).concat();
         let mut s = i16s([1000, -20_000, 30_000]);
@@ -612,9 +654,13 @@ mod app {
         /// Hear the shared recording device (e.g. a capture card) on the default playback device.
         #[arg(long, conflicts_with = "no_audio")]
         pub(crate) hear: bool,
-        /// Write a small raw picture of the video device to stdout: the settings window's preview.
-        #[arg(long, hide = true, requires = "video_device")]
+        /// Write a small raw picture of what is shared to stdout: the settings window's preview.
+        #[arg(long, hide = true)]
         pub(crate) preview: bool,
+        /// Send nothing: only write the preview of the source, until stdin closes. How the
+        /// settings window shows it before going live. Server, room and token are not used.
+        #[arg(long, hide = true, requires = "stop_on_stdin_close")]
+        pub(crate) preview_only: bool,
         /// Seconds between keyframes (= worst-case wait when a viewer joins or switches layer).
         #[arg(long, default_value_t = 2)]
         gop_sec: u32,
@@ -706,10 +752,18 @@ mod app {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Size of the settings window's preview (RGBA).
-    pub(crate) const PREVIEW: (usize, usize) = (960, 540);
-    // shortcut: 30 fps keeps the raw pipe at 60 MB/s; share a GPU texture if 60 fps is needed.
+    // shortcut: raw pictures through a pipe, about 290 MB/s for a 1920 wide screen at 30 fps;
+    // share a GPU texture if that weighs, or if 60 fps is needed.
     const PREVIEW_FPS: u32 = 30;
+
+    /// Tells the settings window the size of the pictures about to follow on our stdout, and
+    /// returns it. To be called before ffmpeg, which inherits stdout, starts writing them.
+    fn announce_preview(sw: u32, sh: u32) -> Result<(u32, u32)> {
+        let (w, h) = preview_size(sw, sh);
+        let mut out = std::io::stdout().lock();
+        out.write_all(&preview_header(w, h)).and_then(|()| out.flush()).context("writing the preview")?;
+        Ok((w, h))
+    }
 
     /// The screen is captured at this multiple of the target fps, then thinned out.
     #[cfg(windows)]
@@ -755,6 +809,14 @@ mod app {
         {
             a.ffmpeg = mac::find_ffmpeg(&a.ffmpeg);
         }
+        if a.preview_only {
+            // Watched from the start: looking for the source can take seconds.
+            let mut stop = stdin_closed(None);
+            return tokio::select! {
+                r = preview_only(a) => r,
+                _ = stop.recv() => Ok(()),
+            };
+        }
         let (capture, sw, sh, fps) = select_capture(&a).await?;
         if a.preset == "auto" {
             a.preset = if sh > 1440 { "p5" } else { "p7" }.into();
@@ -793,18 +855,38 @@ mod app {
             None => None,
         };
 
+        let preview = if a.preview { Some(announce_preview(sw, sh)?) } else { None };
+
         let (tx, rx) = mpsc::channel::<Msg>(512);
         let start = Instant::now();
         let mut dead = match &capture {
             #[cfg(windows)]
-            Capture::Gpu(source) => spawn_video(&a, *source, &layers, start, tx.clone()).await?,
+            Capture::Gpu(source) => {
+                let dead = spawn_video(&a, *source, &layers, start, tx.clone()).await?;
+                if let Some(size) = preview {
+                    // Without a preview the stream is still good.
+                    match spawn_preview(&a.ffmpeg, *source, size) {
+                        Ok(mut ended) => {
+                            tokio::spawn(async move {
+                                if let Some(why) = ended.recv().await {
+                                    eprintln!("{why}");
+                                }
+                            });
+                        }
+                        Err(e) => eprintln!("preview unavailable: {e:#}"),
+                    }
+                }
+                dead
+            }
             #[cfg(windows)]
             Capture::Device(device, mode) => {
                 let input = device_input(device, mode, a.fps);
-                spawn_device(&a, input, &layers, start, tx.clone())?
+                spawn_device(&a, input, &layers, preview, start, tx.clone())?
             }
             #[cfg(target_os = "macos")]
-            Capture::Screen(i) => spawn_device(&a, mac::screen_input(*i, a.fps), &layers, start, tx.clone())?,
+            Capture::Screen(i) => {
+                spawn_device(&a, mac::screen_input(*i, a.fps), &layers, preview, start, tx.clone())?
+            }
         };
         // Indexed by track. Changed while live by the settings window.
         let volumes = Arc::new([AtomicU32::new(a.audio_volume), AtomicU32::new(a.mic_volume)]);
@@ -825,19 +907,8 @@ mod app {
         }
         drop(tx);
 
-        let (stop_tx, mut stop) = mpsc::channel::<()>(1);
-        if a.stop_on_stdin_close {
-            // A plain thread: a pending tokio stdin read would keep the runtime from shutting down.
-            std::thread::spawn(move || {
-                for line in std::io::stdin().lines() {
-                    let Ok(line) = line else { break };
-                    if let Some((track, percent)) = parse_volume_line(&line) {
-                        volumes[track].store(percent, Ordering::Relaxed);
-                    }
-                }
-                let _ = stop_tx.blocking_send(());
-            });
-        }
+        // Without the option nothing ever arrives on it.
+        let mut stop = if a.stop_on_stdin_close { stdin_closed(Some(volumes)) } else { mpsc::channel(1).1 };
 
         let r = tokio::select! {
             r = network(&a, PubHello { password: a.password.clone(), listed: a.listed, pausable: true, init }, rx) => r,
@@ -861,6 +932,47 @@ mod app {
             let _ = c.kill();
         }
         r
+    }
+
+    /// Fires when stdin closes (how the settings window stops us). Until then volume changes
+    /// are read from it.
+    fn stdin_closed(volumes: Option<Arc<[AtomicU32; 2]>>) -> mpsc::Receiver<()> {
+        let (stop_tx, stop) = mpsc::channel(1);
+        // A plain thread: a pending tokio stdin read would keep the runtime from shutting down.
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines() {
+                let Ok(line) = line else { break };
+                if let (Some(volumes), Some((track, percent))) = (&volumes, parse_volume_line(&line)) {
+                    volumes[track].store(percent, Ordering::Relaxed);
+                }
+            }
+            let _ = stop_tx.blocking_send(());
+        });
+        stop
+    }
+
+    /// Writes the source's preview to stdout; returns only if the capture fails.
+    async fn preview_only(mut a: Args) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        let fps = a.fps.min(PREVIEW_FPS);
+        a.preview = true;
+        let (capture, sw, sh, _) = select_capture(&a).await?;
+        let size = announce_preview(sw, sh)?;
+        // No layers: the preview is the only output.
+        #[cfg(any(windows, target_os = "macos"))]
+        let (tx, _rx) = mpsc::channel::<Msg>(1);
+        let mut dead = match &capture {
+            #[cfg(windows)]
+            Capture::Gpu(source) => spawn_preview(&a.ffmpeg, *source, size)?,
+            #[cfg(windows)]
+            Capture::Device(device, mode) => {
+                spawn_device(&a, device_input(device, mode, a.fps), &[], Some(size), Instant::now(), tx)?
+            }
+            #[cfg(target_os = "macos")]
+            Capture::Screen(i) => spawn_device(&a, mac::screen_input(*i, fps), &[], Some(size), Instant::now(), tx)?,
+        };
+        let why = dead.recv().await.unwrap_or_else(|| "the preview stopped".into());
+        bail!(why)
     }
 
     /// What to share, its picture size and its frame rate.
@@ -1148,8 +1260,8 @@ mod app {
     }
 
     /// Splits one input into the layers (and the preview), scaled on the CPU.
-    fn device_graph(layers: &[Layer], preview: bool) -> String {
-        let n = layers.len() + usize::from(preview);
+    fn device_graph(layers: &[Layer], preview: Option<(u32, u32)>) -> String {
+        let n = layers.len() + usize::from(preview.is_some());
         let split: String = (0..n).map(|i| format!("[s{i}]")).collect();
         let mut graph = format!("[0:v]setpts=PTS-STARTPTS,split={n}{split}");
         for (i, l) in layers.iter().enumerate() {
@@ -1159,10 +1271,9 @@ mod app {
             let (w, h) = (l.width, l.height);
             graph += &format!(";[s{i}]scale={w}:{h}:flags=bicubic:out_range=tv,format=yuv420p[v{i}]");
         }
-        if preview {
-            let ((w, h), i) = (PREVIEW, layers.len());
-            let fit = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=fast_bilinear");
-            graph += &format!(";[s{i}]fps={PREVIEW_FPS},{fit},format=rgba,pad={w}:{h}:-1:-1[preview]");
+        if let Some((w, h)) = preview {
+            let i = layers.len();
+            graph += &format!(";[s{i}]fps={PREVIEW_FPS},scale={w}:{h}:flags=bicubic,format=rgba[preview]");
         }
         graph
     }
@@ -1194,6 +1305,7 @@ mod app {
         a: &Args,
         input: Vec<String>,
         layers: &[Layer],
+        preview: Option<(u32, u32)>,
         start: Instant,
         tx: mpsc::Sender<Msg>,
     ) -> Result<mpsc::Receiver<String>> {
@@ -1202,7 +1314,7 @@ mod app {
         let mut cmd = Command::new(&a.ffmpeg);
         cmd.args(["-hide_banner", "-nostats", "-loglevel", "warning", "-y"])
             .args(input)
-            .args(["-filter_complex", &device_graph(layers, a.preview)]);
+            .args(["-filter_complex", &device_graph(layers, preview)]);
         for (i, l) in layers.iter().enumerate() {
             let (pipe, server) = layer_pipe(&format!("lynx-{}-{run}-{i}", std::process::id()))?;
             // The device delivers at the rate ffmpeg is told: no oversampling to compensate.
@@ -1215,7 +1327,7 @@ mod app {
                 }
             });
         }
-        if a.preview {
+        if preview.is_some() {
             // ffmpeg inherits our stdout, so the frames reach the settings window directly.
             cmd.args(["-map", "[preview]", "-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
         }
@@ -1239,7 +1351,7 @@ mod app {
         assert!(layers.len() > 1);
         let input = ["-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=3"].map(String::from).to_vec();
         let (tx, mut rx) = mpsc::channel(512);
-        let mut dead = spawn_device(&a, input, &layers, Instant::now(), tx).unwrap();
+        let mut dead = spawn_device(&a, input, &layers, None, Instant::now(), tx).unwrap();
         let mut frames = vec![0; layers.len()];
         let mut first_is_key = vec![None; layers.len()];
         while let Some(Msg::Video { layer, key, .. }) = rx.recv().await {
@@ -1302,7 +1414,7 @@ mod app {
         assert!(args.contains("-flags +low_delay") && args.contains("-bsf:v h264_metadata=aud=insert -f h264"), "{args}");
         assert!(!args.contains("-aud 1") && !args.contains("-preset"), "{args}");
         assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--codec=av1"]).is_err());
-        let g = device_graph(&[Layer { width: 640, height: 360, kbps: 1 }], false);
+        let g = device_graph(&[Layer { width: 640, height: 360, kbps: 1 }], None);
         assert!(g.ends_with("out_range=tv,format=yuv420p[v0]"), "{g}");
         let input = mac::screen_input(1, 30).join(" ");
         assert!(input.ends_with("-framerate 30 -capture_cursor 1 -pixel_format nv12 -i Capture screen 1:none"), "{input}");
@@ -1316,10 +1428,10 @@ mod app {
         let input = device_input(&d, &m, 60).join(" ");
         assert!(input.contains("-video_size 1920x1080 -framerate 30 -vcodec mjpeg -i video=@device_a"), "{input}");
         let layers = [Layer { width: 640, height: 360, kbps: 1 }, Layer { width: 320, height: 180, kbps: 1 }];
-        let g = device_graph(&layers, true);
-        assert!(g.contains("split=3[s0][s1][s2]") && g.contains(";[s2]fps=30,scale=960:540:") && g.ends_with("[preview]"), "{g}");
-        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--preview"]).is_err(), "devices only");
-        let g = device_graph(&layers, false);
+        let g = device_graph(&layers, Some((640, 360)));
+        assert!(g.contains("split=3[s0][s1][s2]") && g.ends_with(";[s2]fps=30,scale=640:360:flags=bicubic,format=rgba[preview]"), "{g}");
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--preview"]).is_ok(), "screens too");
+        let g = device_graph(&layers, None);
         assert!(g.contains("split=2[s0][s1]") && g.ends_with("[s1]scale=320:180:flags=bicubic:out_range=tv,format=yuv420p[v1]"), "{g}");
         assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--video-device=a", "--monitor=0"]).is_err());
     }
@@ -1334,15 +1446,24 @@ mod app {
 
     #[cfg(windows)]
     impl Source {
+        /// The `gfxcapture` option choosing the source.
+        fn target(self) -> String {
+            match self {
+                Source::Monitor(h) => format!("hmonitor={h}"),
+                Source::Window(h) => format!("hwnd={h}"),
+            }
+        }
+
         /// `gfxcapture` options choosing the source and the size of layer `i`.
         fn options(self, i: usize, l: &Layer) -> String {
             let size = |mode: &str| format!(":width={}:height={}:resize_mode={mode}:scale_mode=bicubic", l.width, l.height);
+            let target = self.target();
             match self {
                 // The full-resolution layer of a screen is captured as is.
-                Source::Monitor(h) if i == 0 => format!("hmonitor={h}"),
-                Source::Monitor(h) => format!("hmonitor={h}{}", size("scale")),
+                Source::Monitor(_) if i == 0 => target,
+                Source::Monitor(_) => format!("{target}{}", size("scale")),
                 // A window can be resized while shared: keep the announced size and its shape.
-                Source::Window(h) => format!("hwnd={h}{}", size("scale_aspect")),
+                Source::Window(_) => format!("{target}{}", size("scale_aspect")),
             }
         }
     }
@@ -1353,6 +1474,9 @@ mod app {
         let l = Layer { width: 640, height: 360, kbps: 1 };
         assert_eq!(Source::Monitor(7).options(0, &l), "hmonitor=7");
         assert!(Source::Monitor(7).options(1, &l).ends_with("resize_mode=scale:scale_mode=bicubic"));
+        let preview = preview_graph(Source::Window(9), (1280, 720));
+        assert!(preview.starts_with("gfxcapture=hwnd=9:max_framerate=30:width=1280:height=720:"), "{preview}");
+        assert!(preview.ends_with(",hwdownload,format=bgra,format=rgba[preview]"), "{preview}");
         assert_eq!(Source::Window(9).options(0, &l), "hwnd=9:width=640:height=360:resize_mode=scale_aspect:scale_mode=bicubic");
         // 480 px high from a 200x900 window would be 106 px wide: too small to encode.
         let narrow = plan_layers("source,720:4000,480:1500", 200, 900, "av1").unwrap();
@@ -1479,6 +1603,37 @@ mod app {
         // ffmpeg rewrites (and logs) the timestamp of every frame.
         v.extend(["-fps_mode", "passthrough", "-enc_time_base", "1/90000", "-flush_packets", "1"].map(String::from));
         v
+    }
+
+    /// `gfxcapture` graph of the preview: sized on the GPU, then brought to memory.
+    #[cfg(windows)]
+    fn preview_graph(source: Source, (w, h): (u32, u32)) -> String {
+        let target = source.target();
+        format!(
+            "gfxcapture={target}:max_framerate={PREVIEW_FPS}:width={w}:height={h}:resize_mode=scale_aspect:scale_mode=bicubic,\
+             hwdownload,format=bgra,format=rgba[preview]"
+        )
+    }
+
+    /// A capture of its own for the settings window's preview, writing to our stdout. Apart from
+    /// the layers, so that it can fail or lag without touching what viewers get.
+    #[cfg(windows)]
+    fn spawn_preview(ffmpeg: &str, source: Source, size: (u32, u32)) -> Result<mpsc::Receiver<String>> {
+        let mut child = Command::new(ffmpeg)
+            .args(["-hide_banner", "-nostats", "-loglevel", "warning", "-filter_complex"])
+            .arg(preview_graph(source, size))
+            .args(["-map", "[preview]", "-fps_mode", "passthrough"])
+            .args(["-f", "rawvideo", "-flush_packets", "1", "pipe:1"])
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("starting ffmpeg (preview)")?;
+        let (ended_tx, ended) = mpsc::channel(1);
+        tokio::spawn(async move {
+            let s = child.wait().await;
+            let _ = ended_tx.send(format!("preview stopped: {s:?}")).await;
+        });
+        Ok(ended)
     }
 
     #[cfg(windows)]

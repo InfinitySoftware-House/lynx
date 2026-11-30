@@ -19,12 +19,15 @@ cargo build --profile dist --bin lynx-stream
 
 app="dist/Lynx Studio.app"
 bin="$app/Contents/MacOS"
+# ffmpeg stays out of MacOS: from there macOS takes it for the app itself and, when it captures
+# the screen, gives it a second Dock icon that never stops bouncing.
+helpers="$app/Contents/Helpers"
 lib="$app/Contents/Frameworks"
 rm -rf "$app"
-mkdir -p "$bin" "$lib" "$app/Contents/Resources"
+mkdir -p "$bin" "$helpers" "$lib" "$app/Contents/Resources"
 cp target/dist/lynx-stream "$bin/"
-cp -L "$ffmpeg" "$bin/ffmpeg"
-chmod u+w "$bin/ffmpeg"
+cp -L "$ffmpeg" "$helpers/ffmpeg"
+chmod u+w "$helpers/ffmpeg"
 
 # Copies into the app every library ffmpeg loads from outside the system, and those they load,
 # and points each reference at the copy.
@@ -59,10 +62,10 @@ embed() {
         fi
     done
 }
-embed "$bin/ffmpeg" "$(realpath "$ffmpeg")" "@executable_path/../Frameworks/"
+embed "$helpers/ffmpeg" "$(realpath "$ffmpeg")" "@executable_path/../Frameworks/"
 
 # The oldest macOS every file in the app runs on: Homebrew builds for recent ones only.
-minos=$(for f in "$bin"/* "$lib"/*; do otool -l "$f" | awk '$1 == "minos" { print $2 }'; done |
+minos=$(for f in "$bin"/* "$helpers"/* "$lib"/*; do otool -l "$f" | awk '$1 == "minos" { print $2 }'; done |
     sort -t. -k1,1n -k2,2n | tail -1)
 version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
 
@@ -80,13 +83,13 @@ plutil -lint -s "$app/Contents/Info.plist"
 
 # Changing a file's references voids its signature: everything is signed again, inside out.
 identity=${SIGN_IDENTITY:--}
-codesign --force --sign "$identity" "$lib"/*.dylib "$bin/ffmpeg"
+codesign --force --sign "$identity" "$lib"/*.dylib "$helpers/ffmpeg"
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 
 # Fails here, not on the streamer's Mac, if a library is missing from the app.
-env -i "$bin/ffmpeg" -hide_banner -version >/dev/null
-if otool -L "$bin"/* "$lib"/* | grep -E '^\s+(/opt|/usr/local|@rpath)' >&2; then
+env -i "$helpers/ffmpeg" -hide_banner -version >/dev/null
+if otool -L "$bin"/* "$helpers"/* "$lib"/* | grep -E '^\s+(/opt|/usr/local|@rpath)' >&2; then
     echo "the app still loads libraries from outside itself" >&2
     exit 1
 fi
