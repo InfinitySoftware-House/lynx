@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds "dist/Lynx Streamer.app", a streamer that needs nothing else installed, and a zip of it.
+# Builds "dist/Lynx Studio.app", a streamer that needs nothing else installed, and a zip of it.
 # Run on the build Mac (needs Rust and ffmpeg, e.g. from Homebrew):
 #   ./package.sh [path/to/ffmpeg]
 # SIGN_IDENTITY="Developer ID Application: …" signs with your certificate instead of ad hoc.
@@ -17,7 +17,7 @@ done
 
 cargo build --profile dist --bin lynx-stream
 
-app="dist/Lynx Streamer.app"
+app="dist/Lynx Studio.app"
 bin="$app/Contents/MacOS"
 lib="$app/Contents/Frameworks"
 rm -rf "$app"
@@ -91,6 +91,6 @@ if otool -L "$bin"/* "$lib"/* | grep -E '^\s+(/opt|/usr/local|@rpath)' >&2; then
     exit 1
 fi
 
-rm -f "dist/Lynx-Streamer-macOS.zip"
-ditto -c -k --keepParent "$app" "dist/Lynx-Streamer-macOS.zip"
+rm -f "dist/Lynx-Studio-macOS.zip"
+ditto -c -k --keepParent "$app" "dist/Lynx-Studio-macOS.zip"
 echo "ready: $PWD/$app (macOS $minos or later, $(uname -m))"

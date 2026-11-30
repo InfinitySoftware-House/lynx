@@ -1,4 +1,4 @@
-//! Lynx streamer (Windows, macOS): desktop capture -> hardware encoder -> QUIC to the relay.
+//! Lynx Studio, the streamer (Windows, macOS): desktop capture -> hardware encoder -> QUIC to the relay.
 //!
 //! Windows video path: `gfxcapture` (Windows Graphics Capture,
 //! frames stay on the GPU, lower simulcast layers scaled on the GPU) feeds the hardware
@@ -6,8 +6,9 @@
 //! framing) or Annex B (H.264).
 //! macOS video path (screen only): `avfoundation` -> CPU scaling -> VideoToolbox H.264, one ffmpeg
 //! for all layers, each read as Annex B from a Unix socket.
-//! Audio: cpal (WASAPI or Core Audio; loopback of a playback device, or a recording device) -> a
-//! second ffmpeg (Opus 10 ms) -> QUIC datagrams.
+//! Audio: up to two tracks, system sound and microphone. Each is cpal (WASAPI or Core Audio;
+//! loopback of a playback device, or a recording device) -> volume -> its own ffmpeg (Opus 10 ms)
+//! -> QUIC datagrams. The viewer mixes them.
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
@@ -174,6 +175,54 @@ fn wav_header(tag: u16, rate: u32, ch: u16, bytes: u16) -> Vec<u8> {
     h.extend_from_slice(&(bytes * 8).to_le_bytes());
     h.extend_from_slice(b"data\xff\xff\xff\xff");
     h
+}
+
+/// Highest volume of an audio track, in percent of the captured level.
+const MAX_VOLUME: u32 = 200;
+
+/// Applies a volume in percent to native-endian samples (`tag` and `bytes` as in `wav_header`),
+/// clipping at full scale. 100 leaves them untouched.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn apply_volume(data: &mut [u8], tag: u16, bytes: u16, percent: u32) {
+    if percent == 100 {
+        return;
+    }
+    match (tag, bytes) {
+        (3, 4) => {
+            let k = percent as f32 / 100.0;
+            for s in data.chunks_exact_mut(4) {
+                let v = f32::from_ne_bytes([s[0], s[1], s[2], s[3]]);
+                s.copy_from_slice(&(v * k).clamp(-1.0, 1.0).to_ne_bytes());
+            }
+        }
+        (1, 2) => {
+            for s in data.chunks_exact_mut(2) {
+                let v = i64::from(i16::from_ne_bytes([s[0], s[1]])) * i64::from(percent) / 100;
+                s.copy_from_slice(&(v.clamp(i16::MIN.into(), i16::MAX.into()) as i16).to_ne_bytes());
+            }
+        }
+        (1, 4) => {
+            for s in data.chunks_exact_mut(4) {
+                let v = i64::from(i32::from_ne_bytes([s[0], s[1], s[2], s[3]])) * i64::from(percent) / 100;
+                s.copy_from_slice(&(v.clamp(i32::MIN.into(), i32::MAX.into()) as i32).to_ne_bytes());
+            }
+        }
+        _ => unreachable!("sample format refused before capturing"),
+    }
+}
+
+/// The line the settings window writes to the running streamer to change a track's volume.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn volume_line(track: u8, percent: u32) -> String {
+    format!("volume {track} {percent}")
+}
+
+/// Track and percent of a `volume_line`.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn parse_volume_line(line: &str) -> Option<(usize, u32)> {
+    let (track, percent) = line.trim().strip_prefix("volume ")?.split_once(' ')?;
+    let track = track.parse().ok().filter(|&t| t < 2)?;
+    Some((track, percent.parse::<u32>().ok()?.min(MAX_VOLUME)))
 }
 
 /// Queues sound for direct listening; past `cap` bytes the oldest go, so the delay cannot grow.
@@ -365,6 +414,33 @@ mod tests {
     }
 
     #[test]
+    fn volume_scales_every_sample_format() {
+        let i16s = |v: [i16; 3]| v.map(i16::to_ne_bytes).concat();
+        let mut s = i16s([1000, -20_000, 30_000]);
+        apply_volume(&mut s, 1, 2, 100);
+        assert_eq!(s, i16s([1000, -20_000, 30_000]));
+        apply_volume(&mut s, 1, 2, 200);
+        assert_eq!(s, i16s([2000, i16::MIN, i16::MAX]), "clips instead of wrapping");
+        apply_volume(&mut s, 1, 2, 0);
+        assert_eq!(s, i16s([0, 0, 0]));
+        let mut s = [i32::MAX, -1000].map(i32::to_ne_bytes).concat();
+        apply_volume(&mut s, 1, 4, 50);
+        assert_eq!(s, [i32::MAX / 2, -500].map(i32::to_ne_bytes).concat());
+        let mut s = [0.25f32, -0.75].map(f32::to_ne_bytes).concat();
+        apply_volume(&mut s, 3, 4, 200);
+        assert_eq!(s, [0.5f32, -1.0].map(f32::to_ne_bytes).concat());
+    }
+
+    #[test]
+    fn volume_travels_from_the_window_to_the_streamer() {
+        assert_eq!(parse_volume_line(&volume_line(1, 35)), Some((1, 35)));
+        assert_eq!(parse_volume_line("volume 0 999\r\n"), Some((0, MAX_VOLUME)));
+        for bad in ["", "volume", "volume 2 50", "volume 0", "volume 0 -1", "gain 0 50"] {
+            assert_eq!(parse_volume_line(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn direct_listening_queue_stays_short_and_aligned() {
         let mut q = Default::default();
         hear_push(&mut q, &[1, 1, 2, 2], 8, 2);
@@ -419,7 +495,10 @@ mod app {
         collections::VecDeque,
         io::Write,
         process::Stdio,
-        sync::Arc,
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        },
         time::{Duration, Instant},
     };
 
@@ -427,7 +506,10 @@ mod app {
     use bytes::Bytes;
     use clap::Parser;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use lynx::{Header, KIND_AUDIO, KIND_VIDEO, LayerInfo, MAX_FRAME, PubHello, StreamInit, Upload, frame_json};
+    use lynx::{
+        AUDIO_MIC, AUDIO_SYSTEM, Header, KIND_AUDIO, KIND_VIDEO, LayerInfo, MAX_FRAME, PubHello, StreamInit, Upload,
+        frame_json,
+    };
     use tokio::{
         io::{AsyncRead, AsyncReadExt, BufReader},
         process::Command,
@@ -472,7 +554,7 @@ mod app {
     pub(crate) const DEFAULT_LAYERS: &str = "source,720:4000,480:1500";
 
     #[derive(Parser)]
-    #[command(about = "Lynx streamer: share your screen into a Lynx room. Without arguments: settings window")]
+    #[command(about = "Lynx Studio: share your screen into a Lynx room. Without arguments: settings window")]
     pub(crate) struct Args {
         /// Relay URL, e.g. https://stream.example.com:4433.
         // The port is the relay's: video goes over UDP straight to it, not through a web proxy.
@@ -536,17 +618,33 @@ mod app {
         /// Seconds between keyframes (= worst-case wait when a viewer joins or switches layer).
         #[arg(long, default_value_t = 2)]
         gop_sec: u32,
+        /// Bitrate of each audio track.
         #[arg(long, default_value_t = 128)]
         audio_kbps: u32,
+        /// Do not send the system sound. The microphone, if asked for, is still sent.
         #[arg(long)]
-        no_audio: bool,
-        /// Audio source: part of a device name. A playback device sends what it plays, a recording
-        /// device (microphone, line in) what it hears. Default: what plays on the default device.
+        pub(crate) no_audio: bool,
+        /// Source of the system sound: part of a device name. A playback device sends what it plays,
+        /// a recording device (e.g. a capture card) what it hears. Default: what plays on the
+        /// default device.
         #[arg(long, conflicts_with = "no_audio")]
         pub(crate) audio_device: Option<String>,
+        /// Send a microphone too, as a track of its own: the default recording device.
+        #[arg(long)]
+        pub(crate) mic: bool,
+        /// Microphone to send: part of a recording device's name. Implies --mic.
+        #[arg(long)]
+        pub(crate) mic_device: Option<String>,
+        /// Volume of the system sound, in percent.
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(0..=MAX_VOLUME as i64))]
+        pub(crate) audio_volume: u32,
+        /// Volume of the microphone, in percent.
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(0..=MAX_VOLUME as i64))]
+        pub(crate) mic_volume: u32,
         #[arg(long, default_value = "ffmpeg")]
         ffmpeg: String,
-        /// Exit when stdin closes (how the settings window stops the stream).
+        /// Exit when stdin closes (how the settings window stops the stream) and read volume
+        /// changes from it until then.
         #[arg(long, hide = true)]
         stop_on_stdin_close: bool,
     }
@@ -677,7 +775,7 @@ mod app {
                     kbps: l.kbps,
                 })
                 .collect(),
-            audio: !a.no_audio,
+            audio: !a.no_audio || a.mic || a.mic_device.is_some(),
             buffer_ms: a.buffer_ms,
         };
         eprintln!("viewer buffer: {} ms", init.buffer_ms);
@@ -688,6 +786,10 @@ mod app {
         // Resolved before anything starts: a missing device must never turn into another source.
         let audio_source = match &a.audio_device {
             Some(q) => Some(find_audio(audio_devices(), q)?),
+            None => None,
+        };
+        let mic_source = match &a.mic_device {
+            Some(q) => Some(find_audio(recording(audio_devices()), q)?),
             None => None,
         };
 
@@ -704,24 +806,35 @@ mod app {
             #[cfg(target_os = "macos")]
             Capture::Screen(i) => spawn_device(&a, mac::screen_input(*i, a.fps), &layers, start, tx.clone())?,
         };
-        let audio = if a.no_audio {
-            None
-        } else {
-            match spawn_audio(&a, audio_source.as_ref(), start, tx.clone()) {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    eprintln!("audio disabled: {e:#}");
-                    None
-                }
+        // Indexed by track. Changed while live by the settings window.
+        let volumes = Arc::new([AtomicU32::new(a.audio_volume), AtomicU32::new(a.mic_volume)]);
+        let tracks = [
+            (AUDIO_SYSTEM, !a.no_audio, audio_source.as_ref()),
+            (AUDIO_MIC, a.mic || a.mic_device.is_some(), mic_source.as_ref()),
+        ];
+        let mut audio = Vec::new();
+        for (track, wanted, source) in tracks {
+            if !wanted {
+                continue;
             }
-        };
+            // One track failing leaves the other one on air.
+            match spawn_audio(&a, track, source, volumes.clone(), start, tx.clone()) {
+                Ok(c) => audio.push(c),
+                Err(e) => eprintln!("{} disabled: {e:#}", track_name(track)),
+            }
+        }
         drop(tx);
 
         let (stop_tx, mut stop) = mpsc::channel::<()>(1);
         if a.stop_on_stdin_close {
             // A plain thread: a pending tokio stdin read would keep the runtime from shutting down.
             std::thread::spawn(move || {
-                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                for line in std::io::stdin().lines() {
+                    let Ok(line) = line else { break };
+                    if let Some((track, percent)) = parse_volume_line(&line) {
+                        volumes[track].store(percent, Ordering::Relaxed);
+                    }
+                }
                 let _ = stop_tx.blocking_send(());
             });
         }
@@ -744,7 +857,7 @@ mod app {
             _ = tokio::signal::ctrl_c() => Ok(()),
         };
         // Kill it: left to flush into pipes that are closing, it logs alarming errors on stop.
-        if let Some(mut c) = audio {
+        for mut c in audio {
             let _ = c.kill();
         }
         r
@@ -1501,7 +1614,14 @@ mod app {
         .unwrap_or_default()
     }
 
-    /// The device meant by `--audio-device`: its id, or its name (or a part only it has).
+    /// The devices a microphone can be chosen from.
+    fn recording(mut all: Vec<AudioDevice>) -> Vec<AudioDevice> {
+        all.retain(|d| d.input);
+        all
+    }
+
+    /// The device meant by `--audio-device` or `--mic-device`: its id, or its name (or a part
+    /// only it has).
     fn find_audio(mut all: Vec<AudioDevice>, query: &str) -> Result<AudioDevice> {
         let names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
         let Some(i) = all.iter().position(|d| d.id == query).or_else(|| find_title(&names, query)) else {
@@ -1523,8 +1643,14 @@ mod app {
         assert_eq!(find_audio(all.clone(), "b").unwrap().name, "Microphone (USB)");
         assert_eq!(find_audio(all.clone(), "speakers").unwrap().id, "a");
         assert!(find_audio(all.clone(), "usb").is_err(), "ambiguous");
+        assert_eq!(find_audio(recording(all.clone()), "usb").unwrap().id, "b", "a microphone is a recording device");
         assert!(find_audio(all, "gone").is_err());
-        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--no-audio", "--audio-device=a"]).is_err());
+        let parse = |extra: [&str; 2]| {
+            Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h"].into_iter().chain(extra))
+        };
+        assert!(parse(["--no-audio", "--audio-device=a"]).is_err());
+        assert!(parse(["--no-audio", "--mic"]).is_ok(), "the microphone does not need the system sound");
+        assert!(parse(["--mic", "--mic-volume=201"]).is_err());
     }
 
     /// Plays `queue` on the default playback device until the returned stream is dropped.
@@ -1557,20 +1683,31 @@ mod app {
         }
     }
 
-    /// Audio capture -> ffmpeg (Opus) -> Ogg packets -> datagrams.
+    fn track_name(track: u8) -> &'static str {
+        if track == AUDIO_MIC { "microphone" } else { "audio" }
+    }
+
+    /// One track: capture -> volume -> ffmpeg (Opus) -> Ogg packets -> datagrams. `wanted` is the
+    /// chosen device; without it the system track takes what plays on the default output, the
+    /// microphone track the default recording device.
     fn spawn_audio(
         a: &Args,
+        track: u8,
         wanted: Option<&AudioDevice>,
+        volumes: Arc<[AtomicU32; 2]>,
         start: Instant,
         tx: mpsc::Sender<Msg>,
     ) -> Result<std::process::Child> {
         let host = cpal::default_host();
+        let mic = track == AUDIO_MIC;
+        let label = track_name(track);
         let dev = match wanted {
             Some(w) => host.device_by_id(&w.id.parse()?).context("the chosen audio device is gone")?,
+            None if mic => host.default_input_device().context("no recording device")?,
             None => host.default_output_device().context("no output device")?,
         };
         // cpal records a playback device by loopback.
-        let input = wanted.is_some_and(|w| w.input);
+        let input = mic || wanted.is_some_and(|w| w.input);
         // On a Mac cpal records the microphone, not the playback, of a device that has both.
         if cfg!(target_os = "macos") && !input && dev.supports_input() {
             bail!("this output device also records, so its sound cannot be captured: pick another output");
@@ -1585,9 +1722,9 @@ mod app {
         let (rate, ch) = (cfg.sample_rate(), cfg.channels());
         let name = dev.description().map(|d| d.name().to_string()).unwrap_or_default();
         let kind = if input { "recording" } else { "playback" };
-        eprintln!("audio: {kind} device '{name}', {rate} Hz, {ch} ch");
-        // Playing back what a playback device plays would feed it to itself.
-        let hear = a.hear && input;
+        eprintln!("{label}: {kind} device '{name}', {rate} Hz, {ch} ch");
+        // Playing back what a playback device plays would feed it to itself. Never the microphone.
+        let hear = a.hear && input && !mic;
         if a.hear && !input {
             eprintln!("direct listening needs a recording device (e.g. the capture card's input)");
         }
@@ -1630,12 +1767,15 @@ mod app {
                 cfg.sample_format(),
                 move |data: &cpal::Data, _: &_| {
                     // Already little endian, in the format ffmpeg was told.
-                    let _ = pcm_tx.try_send(data.bytes().to_vec());
+                    let mut sent = data.bytes().to_vec();
+                    apply_volume(&mut sent, tag, bytes, volumes[usize::from(track)].load(Ordering::Relaxed));
+                    let _ = pcm_tx.try_send(sent);
+                    // Direct listening keeps the captured level: the volume is the viewers'.
                     if hear {
                         hear_push(&mut queue.lock().unwrap(), data.bytes(), cap, block);
                     }
                 },
-                |e| eprintln!("audio capture error: {e}"),
+                move |e| eprintln!("{label} capture error: {e}"),
                 None,
             );
             match stream.and_then(|s| s.play().map(|_| s).map_err(Into::into)) {
@@ -1660,7 +1800,7 @@ mod app {
                 if pkt.starts_with(b"OpusHead") || pkt.starts_with(b"OpusTags") {
                     return;
                 }
-                let h = Header { kind: KIND_AUDIO, layer: 0, key: true, seq, ts_us: start.elapsed().as_micros() as u64 };
+                let h = Header { kind: KIND_AUDIO, layer: track, key: true, seq, ts_us: start.elapsed().as_micros() as u64 };
                 let mut d = Vec::with_capacity(18 + pkt.len() + prev.len());
                 h.write(&mut d);
                 d.extend_from_slice(&(pkt.len() as u16).to_be_bytes());

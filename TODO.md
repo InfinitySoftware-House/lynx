@@ -9,6 +9,8 @@ Tra parentesi le parti toccate (un cambio al relay richiede di riavviarlo).
       nuova non è mai stata costruita.
 - [ ] Provare sul sito vero: attivazione audio da link diretto, schermo intero, schermo che resta
       acceso, finestrella flottante con video in movimento.
+- [ ] Audio separato: provare su Windows e su Mac microfono e audio di sistema insieme, volumi
+      in diretta compresi.
 - [ ] Mac: provare la cattura vera dello schermo e dell'audio di sistema (finora provato solo con
       un'immagine generata), colori e fluidità compresi. Nell'app anche i permessi, i dialoghi
       Esporta/Importa e la diretta verso il server vero.

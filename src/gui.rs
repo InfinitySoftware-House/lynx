@@ -3,7 +3,7 @@
 
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -14,6 +14,7 @@ use anyhow::{Context, Result, anyhow};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Stroke, StrokeKind, TextStyle, pos2, vec2,
 };
+use lynx::{AUDIO_MIC, AUDIO_SYSTEM};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::{
@@ -32,6 +33,7 @@ use windows_sys::Win32::{
 };
 
 use crate::app::{AudioDevice, CODECS, DEFAULT_LAYERS, ENCODERS};
+use crate::{MAX_VOLUME, volume_line};
 #[cfg(target_os = "macos")]
 use crate::mac::pick_config;
 
@@ -40,6 +42,7 @@ const MAX_BUFFER_MS: u32 = 1000;
 
 const DEFAULT_AUDIO: &str =
     if cfg!(windows) { "Predefinita di Windows (quello che senti)" } else { "Predefinita del Mac (quello che senti)" };
+const DEFAULT_MIC: &str = if cfg!(windows) { "Predefinito di Windows" } else { "Predefinito del Mac" };
 
 /// Width of the right-hand panel with the stream's information and controls.
 const SIDE_WIDTH: f32 = 400.0;
@@ -79,10 +82,20 @@ struct Settings {
     /// Chosen video device id, empty = none. The name is for display.
     video_device: String,
     video_name: String,
+    /// Send the system sound.
     audio: bool,
     /// Chosen audio device id, empty = the default playback device. The name is for display.
     audio_device: String,
     audio_name: String,
+    /// Volume of the system sound, in percent.
+    audio_volume: u32,
+    /// Send a microphone too.
+    mic: bool,
+    /// Chosen microphone id, empty = the default recording device. The name is for display.
+    mic_device: String,
+    mic_name: String,
+    /// Volume of the microphone, in percent.
+    mic_volume: u32,
     /// With a video device: play its audio input on this PC while streaming.
     hear: bool,
     fps: u32,
@@ -119,6 +132,11 @@ impl Default for Settings {
             audio: true,
             audio_device: String::new(),
             audio_name: String::new(),
+            audio_volume: 100,
+            mic: false,
+            mic_device: String::new(),
+            mic_name: String::new(),
+            mic_volume: 100,
             hear: true,
             fps: 60,
             layers: DEFAULT_LAYERS.into(),
@@ -221,6 +239,8 @@ impl Settings {
             format!("--gop-sec={}", self.gop_sec),
             format!("--buffer-ms={}", self.buffer_ms.min(MAX_BUFFER_MS)),
             format!("--audio-kbps={}", self.audio_kbps),
+            format!("--audio-volume={}", self.audio_volume.min(MAX_VOLUME)),
+            format!("--mic-volume={}", self.mic_volume.min(MAX_VOLUME)),
             format!("--ffmpeg={}", self.ffmpeg.trim()),
             "--stop-on-stdin-close".into(),
         ]);
@@ -234,6 +254,13 @@ impl Settings {
             c.arg("--no-audio");
         } else if !self.audio_device.is_empty() {
             c.arg(format!("--audio-device={}", self.audio_device));
+        }
+        if self.mic {
+            if self.mic_device.is_empty() {
+                c.arg("--mic");
+            } else {
+                c.arg(format!("--mic-device={}", self.mic_device));
+            }
         }
         if self.share_device {
             c.arg("--preview");
@@ -482,16 +509,24 @@ impl App {
                     .labelled_by(label);
             }
         });
-        card(ui, "Audio", |ui| {
-            ui.checkbox(&mut s.audio, "Trasmetti l'audio");
+        card(ui, "Audio di sistema", |ui| {
+            ui.checkbox(&mut s.audio, "Trasmetti l'audio di sistema");
             if s.audio {
                 audio_picker(ui, s, devices);
+                volume_slider(ui, "Volume audio di sistema", &mut s.audio_volume);
             }
             if s.audio && s.share_device {
                 ui.checkbox(&mut s.hear, "Ascolta l'ingresso su questo PC");
                 if s.hear && !devices.iter().any(|d| d.input && d.id == s.audio_device) {
                     hint(ui, "Per sentire il gioco scegli come sorgente l'ingresso della scheda.");
                 }
+            }
+        });
+        card(ui, "Microfono", |ui| {
+            ui.checkbox(&mut s.mic, "Trasmetti il microfono");
+            if s.mic {
+                mic_picker(ui, s, devices);
+                volume_slider(ui, "Volume microfono", &mut s.mic_volume);
             }
         });
         card(ui, "Qualità", |ui| {
@@ -704,6 +739,7 @@ impl App {
             hint(ui, &format!("{access} · {}", self.source()));
         });
         self.share(ui);
+        self.volumes(ui);
         let on_air = self.started.map_or(String::new(), |t| clock(t.elapsed()));
         let s = &self.s;
         let bitrate = if s.max_mbps == 0 { "auto".to_string() } else { format!("{} Mbps", s.max_mbps.min(MAX_MBPS)) };
@@ -715,12 +751,20 @@ impl App {
         } else {
             s.audio_name.clone()
         };
+        let mic = if !s.mic {
+            "spento".to_string()
+        } else if s.mic_device.is_empty() {
+            DEFAULT_MIC.to_lowercase()
+        } else {
+            s.mic_name.clone()
+        };
         let rows = [
             ("In onda da", on_air),
             ("Video", format!("{} fps · {}", s.fps, s.codec.to_uppercase())),
             ("Bitrate massimo", bitrate),
             ("Buffer anti-scatti", buffer),
-            ("Audio", audio),
+            ("Audio di sistema", audio),
+            ("Microfono", mic),
             ("In lista pubblica", if s.listed { "sì" } else { "no" }.to_string()),
         ];
         card(ui, "Stream", |ui| {
@@ -732,6 +776,32 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Volume of each track on air, applied at once.
+    fn volumes(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.s;
+        if !s.audio && !s.mic {
+            return;
+        }
+        let mut changed = Vec::new();
+        card(ui, "Volumi", |ui| {
+            let tracks = [
+                (AUDIO_SYSTEM, s.audio, "Audio di sistema", &mut s.audio_volume),
+                (AUDIO_MIC, s.mic, "Microfono", &mut s.mic_volume),
+            ];
+            for (track, on, name, volume) in tracks {
+                if on && volume_slider(ui, name, volume) {
+                    changed.push(volume_line(track, *volume));
+                }
+            }
+        });
+        if let Some(stdin) = self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
+            // A streamer that stopped meanwhile has nothing left to change.
+            for line in changed {
+                let _ = writeln!(stdin, "{line}");
+            }
+        }
     }
 
     /// The streamer's messages: the last one, or all of them.
@@ -868,36 +938,70 @@ fn video_picker(ui: &mut egui::Ui, s: &mut Settings, videos: &Videos) {
     }
 }
 
+fn device_label(d: &AudioDevice) -> String {
+    format!("{} · {}", if d.input { "Ingresso" } else { "Uscita" }, d.name)
+}
+
+/// Source of the system sound: any device, since a capture card's sound comes in as a recording one.
 fn audio_picker(ui: &mut egui::Ui, s: &mut Settings, devices: &mut Vec<AudioDevice>) {
-    let label = |d: &AudioDevice| format!("{} · {}", if d.input { "Ingresso" } else { "Uscita" }, d.name);
-    let chosen = if s.audio_device.is_empty() {
-        DEFAULT_AUDIO.to_string()
+    let hover = "Uscita: tutto ciò che si sente da quel dispositivo. Ingresso: per esempio una scheda di acquisizione.";
+    let chosen = (&mut s.audio_device, &mut s.audio_name);
+    device_menu(ui, "audio", chosen, DEFAULT_AUDIO, false, devices).on_hover_text(hover);
+}
+
+fn mic_picker(ui: &mut egui::Ui, s: &mut Settings, devices: &mut Vec<AudioDevice>) {
+    let hover = "Si aggiunge all'audio di sistema, con un volume suo. Usa le cuffie per evitare l'eco.";
+    let chosen = (&mut s.mic_device, &mut s.mic_name);
+    device_menu(ui, "mic", chosen, DEFAULT_MIC, true, devices).on_hover_text(hover);
+}
+
+/// Drop-down of audio devices writing the chosen (id, name), both empty = the default one.
+fn device_menu(
+    ui: &mut egui::Ui,
+    salt: &str,
+    (id, name): (&mut String, &mut String),
+    default: &str,
+    recording_only: bool,
+    devices: &mut Vec<AudioDevice>,
+) -> egui::Response {
+    let listed = |d: &&AudioDevice| d.input || !recording_only;
+    let chosen = if id.is_empty() {
+        default.to_string()
     } else {
-        devices.iter().find(|d| d.id == s.audio_device).map_or_else(|| format!("{} (non collegata)", s.audio_name), label)
+        let found = devices.iter().filter(listed).find(|d| d.id == *id);
+        found.map_or_else(|| format!("{name} (non collegata)"), device_label)
     };
-    let id = caption(ui, "Sorgente");
-    let menu = egui::ComboBox::from_id_salt("audio")
+    let label = caption(ui, "Sorgente");
+    let menu = egui::ComboBox::from_id_salt(salt)
         .selected_text(chosen)
         .width(ui.available_width())
         .truncate()
         .show_ui(ui, |ui| {
-            if ui.selectable_label(s.audio_device.is_empty(), DEFAULT_AUDIO).clicked() {
-                s.audio_device.clear();
-                s.audio_name.clear();
+            if ui.selectable_label(id.is_empty(), default).clicked() {
+                id.clear();
+                name.clear();
             }
-            for d in devices.iter() {
-                if ui.selectable_label(s.audio_device == d.id, label(d)).clicked() {
-                    s.audio_device.clone_from(&d.id);
-                    s.audio_name.clone_from(&d.name);
+            for d in devices.iter().filter(listed) {
+                if ui.selectable_label(*id == d.id, device_label(d)).clicked() {
+                    id.clone_from(&d.id);
+                    name.clone_from(&d.name);
                 }
             }
         })
         .response
-        .on_hover_text("Uscita: tutto ciò che si sente da quel dispositivo. Ingresso: microfono o linea.")
-        .labelled_by(id);
+        .labelled_by(label);
     if menu.clicked() {
         *devices = crate::app::audio_devices();
     }
+    menu
+}
+
+/// Volume of one track, in percent; true when moved.
+fn volume_slider(ui: &mut egui::Ui, name: &str, value: &mut u32) -> bool {
+    let label = caption(ui, name);
+    ui.spacing_mut().slider_width = ui.available_width() - 90.0;
+    let slider = egui::Slider::new(value, 0..=MAX_VOLUME).suffix("%");
+    ui.add(slider).labelled_by(label).changed()
 }
 
 /// A titled block of related settings.
@@ -999,7 +1103,7 @@ impl eframe::App for App {
         let bar = |top, bottom| egui::Frame::new().fill(BG).inner_margin(Margin { left: 20, right: 20, top, bottom });
         egui::Panel::top("header").frame(bar(16, 8)).show_separator_line(false).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Lynx").font(semibold(24.0)));
+                ui.label(RichText::new("Lynx Studio").font(semibold(24.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (color, state) = match &self.child {
                         None => (DIM, "Non in onda"),
@@ -1162,7 +1266,7 @@ fn window() -> Result<()> {
     let viewport = viewport.with_icon(egui::IconData::default());
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
-        "Lynx streamer",
+        "Lynx Studio",
         options,
         Box::new(|cc| {
             style(&cc.egui_ctx);
@@ -1269,6 +1373,25 @@ mod tests {
 
         let open = Settings { password: String::new(), ..s }.command(Path::new("x"));
         assert!(open.get_envs().any(|e| e == ("LYNX_PASSWORD".as_ref(), None)));
+    }
+
+    #[test]
+    fn each_audio_track_is_chosen_on_its_own() {
+        let parsed = |s: Settings| {
+            let c = s.command(Path::new("x"));
+            let line = ["x".into(), "--token=tok".into()].into_iter().chain(c.get_args().map(|a| a.to_os_string()));
+            crate::app::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap()
+        };
+        let plain = parsed(ready());
+        assert!(!plain.mic && plain.mic_device.is_none(), "the microphone stays off until asked for");
+        let both = parsed(Settings { mic: true, audio_volume: 40, mic_volume: 900, ..ready() });
+        assert!(both.mic && !both.no_audio);
+        assert_eq!((both.audio_volume, both.mic_volume), (40, MAX_VOLUME), "an imported file cannot go over");
+        let voice = parsed(Settings { audio: false, mic: true, mic_device: "m".into(), ..ready() });
+        assert!(voice.no_audio);
+        assert_eq!(voice.mic_device.as_deref(), Some("m"));
+        let off = parsed(Settings { mic_device: "m".into(), ..ready() });
+        assert!(off.mic_device.is_none(), "a remembered device does not turn the microphone on");
     }
 
     #[test]

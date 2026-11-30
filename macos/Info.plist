@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Lynx Streamer</string>
+    <string>Lynx Studio</string>
     <key>CFBundleDisplayName</key>
-    <string>Lynx Streamer</string>
+    <string>Lynx Studio</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.infinitysoftware-house.lynx-streamer</string>
+    <string>io.github.infinitysoftware-house.lynx-studio</string>
     <key>CFBundleExecutable</key>
     <string>lynx-stream</string>
     <key>CFBundleIconFile</key>
@@ -25,8 +25,8 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>Lynx Streamer trasmette l'audio del Mac a chi guarda la tua diretta.</string>
+    <string>Lynx Studio trasmette l'audio del Mac a chi guarda la tua diretta.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Lynx Streamer trasmette il microfono o l'ingresso audio che scegli.</string>
+    <string>Lynx Studio trasmette il microfono o l'ingresso audio che scegli.</string>
 </dict>
 </plist>

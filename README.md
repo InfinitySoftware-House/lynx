@@ -7,8 +7,8 @@ server.
 [Italiano](README.it.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 ```
-[streamer PC]  gfxcapture (GPU) ──► NVENC/AMF AV1, simulcast layers ┐
-               WASAPI loopback ──► Opus 10 ms ──────────────────────┤ QUIC (WebTransport)
+[Lynx Studio]  gfxcapture (GPU) ──► NVENC/AMF AV1, simulcast layers ┐
+               system sound, microphone ──► Opus 10 ms ─────────────┤ QUIC (WebTransport)
                                                                     ▼
 [lynx-server]  room → picks for each viewer the layer their network can sustain
                                                                     │ QUIC
@@ -16,7 +16,7 @@ server.
 [browser]      WebCodecs (hardware decode) → canvas, AudioDecoder → WebAudio
 ```
 
-The streamer window and the viewer page are currently in Italian.
+The streaming app, **Lynx Studio**, and the viewer page are currently in Italian.
 
 ## Why it copes with bad networks
 
@@ -25,11 +25,12 @@ The streamer window and the viewer page are currently in Italian.
   the best layer their connection sustains.
 - **No growing delay**: late frames are dropped, the viewer steps down a layer and resumes at the
   next keyframe.
-- **One upload**: the streamer sends each layer once, however many people watch. The relay is an
+- **One upload**: Lynx Studio sends each layer once, however many people watch. The relay is an
   SFU: it forwards every frame as received and never re-encodes.
-- **Only what is watched**: five seconds after a layer loses its last viewer the streamer stops
+- **Only what is watched**: five seconds after a layer loses its last viewer Lynx Studio stops
   sending it. The smallest one is always sent, so whoever joins sees a picture at once.
-- **Audio** over QUIC datagrams, each packet also carrying the previous one.
+- **Audio** over QUIC datagrams, each packet also carrying the previous one. System sound and
+  microphone are separate tracks, each with its own volume; the viewer mixes them.
 - **AV1** by default (10-bit on NVENC), H.264 as a fallback.
 
 ## Self-hosting
@@ -93,10 +94,10 @@ audio go straight to the relay.
    }
    ```
 
-4. In the streamer use URL `https://stream.example.com:4433` and viewer page
+4. In Lynx Studio use URL `https://stream.example.com:4433` and viewer page
    `https://stream.example.com`.
 
-### 4. Build the streamer (Windows)
+### 4. Build Lynx Studio (Windows)
 
 Update the GPU driver, then install the tools:
 
@@ -122,7 +123,7 @@ Reopen the terminal, clone the repository and run in its folder:
 powershell -ExecutionPolicy Bypass -File package.ps1
 ```
 
-The result is `dist\lynx-stream.exe`, a single file with ffmpeg inside. It contains no server
+The result is `dist\lynx-studio.exe`, a single file with ffmpeg inside. It contains no server
 address and no token. The bundled ffmpeg is **GPLv3**: if you give the exe to others, you must
 comply with that license (license text and ffmpeg sources available).
 
@@ -142,7 +143,7 @@ brew install ffmpeg
 ./package.sh
 ```
 
-The result is `dist/Lynx Streamer.app` (and a zip of it), with ffmpeg inside: open it and set it
+The result is `dist/Lynx Studio.app` (and a zip of it), with ffmpeg inside: open it and set it
 up as in step 5. Two limits when you give it to others:
 
 - it runs on the macOS version of the libraries it was built with, or later (the script prints
@@ -155,18 +156,23 @@ As on Windows, the bundled ffmpeg is **GPLv3**.
 
 The first stream asks for **screen recording** permission (System Settings > Privacy &
 Security): grant it, then quit and reopen the app. macOS also asks before recording the system
-sound. The picture is sent at most 1920 pixels on its longer side, in three layers (source, 720p,
-480p). Windows and video devices can be shared from Windows only.
+sound and, if you turn it on, the microphone. The picture is sent at most 1920 pixels on its
+longer side, in three layers (source, 720p, 480p). Windows and video devices can be shared from
+Windows only.
 
 The command line works too (`cargo build --release --bin lynx-stream`, with `ffmpeg` installed);
 the permissions then belong to your terminal.
 
 ### 5. Go live
 
-Open `lynx-stream.exe`. In the **Server** section set the URL (`https://stream.example.com:443`)
+Open `lynx-studio.exe`. In the **Server** section set the URL (`https://stream.example.com:443`)
 and the token; leave the viewer page empty unless you use nginx. Choose a room name (and ideally a
-passcode), the video and audio source, then press **Vai in diretta** (go live). Share the link,
+passcode), the video source and the audio, then press **Vai in diretta** (go live). Share the link,
 for example `https://stream.example.com:443/?room=myroom`.
+
+**Audio di sistema** is what the computer plays (or another device, such as a capture card).
+**Microfono** (off by default) adds a microphone. Each has a volume from 0 to 200%, which you can
+also move while live. Wear headphones, or the microphone picks the speakers up again.
 
 **Esporta** (export) saves the settings to a `.config` file that holds **token and passcode in
 clear text**: treat it as a password.
@@ -175,16 +181,17 @@ From a terminal:
 
 ```powershell
 $env:LYNX_TOKEN = "<token>"
-lynx-stream --server https://stream.example.com:443 --room myroom
+lynx-studio --server https://stream.example.com:443 --room myroom
 ```
 
-`lynx-stream --help` lists all options.
+`lynx-studio --help` lists all options. For audio: `--mic`, `--mic-device`, `--audio-device`,
+`--audio-volume`, `--mic-volume`, and `--no-audio` for no system sound.
 
 ### Updating
 
 On the server run `git pull`, then rebuild and recreate the container (step 3). On the PC run
-`git pull` and `package.ps1`. Update relay and streamer together. With the nginx setup,
-`deploy/deploy.sh relay` does the server part.
+`git pull` and `package.ps1`. Update relay, viewer page and Lynx Studio together. With the nginx
+setup, `deploy/deploy.sh relay` does the server part.
 
 Streamer upload is roughly the sum of the layers being watched plus the smallest: at most the sum
 of all of them, so on a slow line keep two, for example `--layers "source:5000,480:1200"`. Server
@@ -196,7 +203,8 @@ bandwidth is roughly the bitrate of the watched layer × number of viewers.
   H.264 only); watching needs Chrome or Edge.
 - On a Mac, an output device that also records (some USB headsets) cannot have its sound captured:
   choose another with `--audio-device`.
-- Audio is everything the streamer PC plays, voice chats included: use headphones.
+- The system sound is everything the streaming computer plays, voice chats included: use
+  headphones.
 - One publish token per server, shared by all its streamers.
 
 More detail (all options, troubleshooting) is in the [Italian README](README.it.md).

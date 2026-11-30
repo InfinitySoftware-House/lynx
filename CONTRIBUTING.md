@@ -9,8 +9,8 @@ first. Ideas to start from are in [TODO.md](TODO.md) (Italian).
 |---|---|
 | `src/lib.rs` | code shared by relay and streamer |
 | `src/bin/lynx-server.rs` | relay (Linux, also runs on Windows) |
-| `src/bin/lynx-stream.rs` | streamer (Windows and macOS) |
-| `src/gui.rs` | streamer window (Windows and macOS) |
+| `src/bin/lynx-stream.rs` | streamer, shipped as Lynx Studio (Windows and macOS) |
+| `src/gui.rs` | Lynx Studio window (Windows and macOS) |
 | `src/mac.rs` | macOS screen capture, pipes and system dialogs |
 | `package.ps1`, `package.sh`, `macos/` | build the Windows exe and the macOS app |
 | `static/index.html` | viewer page, embedded in the relay |
@@ -51,7 +51,7 @@ Then open `http://localhost:8080/?room=test` in Chrome or Edge.
 - Add a test for new logic.
 - If you change the protocol between streamer, relay and viewer, say so: they are updated together.
 - A deliberate simplification gets a `shortcut:` comment saying its limit and when to revisit it.
-- The streamer window is currently in Italian.
+- The Lynx Studio window is currently in Italian.
 - Never commit tokens, passcodes, `.config` files or your own server addresses.
 
 By contributing you agree that your work is released under the [MIT license](LICENSE).

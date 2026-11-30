@@ -1,4 +1,4 @@
-# Builds dist\lynx-stream.exe, a streamer that needs nothing else installed.
+# Builds dist\lynx-studio.exe (Lynx Studio), a streamer that needs nothing else installed.
 # Run once on the build PC (needs Rust and a static "full" ffmpeg in PATH).
 param([string]$Ffmpeg = (Get-Command ffmpeg -ErrorAction Stop).Source)
 $ErrorActionPreference = 'Stop'
@@ -28,5 +28,5 @@ if (-not (Test-Path $packed) -or -not (Test-Path "$packed.from") -or (Get-Conten
 
 cargo build --profile dist --bin lynx-stream --features bundle-ffmpeg
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Copy-Item target\dist\lynx-stream.exe dist\lynx-stream.exe -Force
-Write-Host "ready: $PSScriptRoot\dist\lynx-stream.exe"
+Copy-Item target\dist\lynx-stream.exe dist\lynx-studio.exe -Force
+Write-Host "ready: $PSScriptRoot\dist\lynx-studio.exe"

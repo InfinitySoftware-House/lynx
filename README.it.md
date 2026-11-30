@@ -7,7 +7,7 @@ tuo server.
 [English](README.md) · [Come contribuire](CONTRIBUTING.md) · [Licenza MIT](LICENSE)
 
 ```
-[PC streamer]  gfxcapture (GPU) ──► NVENC/AMF AV1, simulcast 3 layer ┐
+[Lynx Studio]  gfxcapture (GPU) ──► NVENC/AMF AV1, simulcast 3 layer ┐
                WASAPI loopback ──► Opus 10 ms ─────────────────────┤ QUIC (WebTransport)
                                                                    ▼
 [lynx-server]  stanza → per ogni viewer sceglie il layer che la sua rete regge
@@ -42,7 +42,7 @@ tuo server.
 
 ## Tutorial: configurare tutto da zero
 
-Alla fine avrai il relay su un tuo server, lo streamer sul PC Windows e un link da mandare a
+Alla fine avrai il relay su un tuo server, Lynx Studio sul PC Windows e un link da mandare a
 chi guarda. Sostituisci ovunque `stream.tuodominio.it` con il tuo dominio.
 
 ### Cosa serve
@@ -85,7 +85,7 @@ Il token è la password che autorizza a **trasmettere**. Non serve per guardare.
 cat /root/lynx.env
 ```
 
-Copia il valore dopo `=`: servirà nello streamer. Usa solo lettere, numeri, `-` e `_`.
+Copia il valore dopo `=`: servirà in Lynx Studio. Usa solo lettere, numeri, `-` e `_`.
 
 ### 4. Avvia il relay
 
@@ -110,7 +110,7 @@ curl https://stream.tuodominio.it/config
 
 Il secondo comando deve rispondere con `"port":443`.
 
-### 5. Prepara lo streamer (PC Windows)
+### 5. Prepara Lynx Studio (PC Windows)
 
 Aggiorna il driver della GPU, poi installa gli strumenti di compilazione:
 
@@ -136,12 +136,12 @@ Chiudi e riapri il terminale, clona il repository e dalla sua cartella esegui:
 powershell -ExecutionPolicy Bypass -File package.ps1
 ```
 
-Il risultato è `dist\lynx-stream.exe`: contiene ffmpeg e basta copiarlo sul PC che trasmette.
+Il risultato è `dist\lynx-studio.exe`: contiene ffmpeg e basta copiarlo sul PC che trasmette.
 Non contiene indirizzo né token.
 
-### 6. Configura lo streamer
+### 6. Configura Lynx Studio
 
-Apri `lynx-stream.exe` con un doppio clic. Nella sezione **Server**, in fondo al pannello:
+Apri `lynx-studio.exe` con un doppio clic. Nella sezione **Server**, in fondo al pannello:
 
 | Campo | Cosa scrivere |
 |---|---|
@@ -153,8 +153,9 @@ Poi, dall'alto:
 
 1. **Stanza**: un nome (lettere, numeri, `-`, `_`) e, consigliato, un passcode per chi guarda.
 2. **Sorgente video**: schermo, finestra oppure dispositivo (webcam, scheda di acquisizione).
-3. **Audio**: lascia quello predefinito di Windows o scegli un altro ingresso o uscita.
-4. **Qualità**: parti con bitrate `auto`. Lo streamer invia solo i livelli guardati più il più
+3. **Audio di sistema**: lascia quello predefinito di Windows o scegli un altro ingresso o
+   uscita. **Microfono** (spento di default) aggiunge la tua voce. Ognuno ha il suo volume.
+4. **Qualità**: parti con bitrate `auto`. Lynx Studio invia solo i livelli guardati più il più
    piccolo; nel caso peggiore, la somma di tutti: a 1080p quasi 16 Mbps. Con una linea più lenta
    abbassa il bitrate massimo e riduci i **Layer** nelle impostazioni avanzate, per esempio
    `source:5000,480:1200`.
@@ -195,7 +196,7 @@ sulla 443, video e audio vanno direttamente al relay. Apri la **4433/UDP**.
    }
    ```
 
-4. Nello streamer: URL `https://stream.tuodominio.it:4433`, Pagina per chi guarda
+4. In Lynx Studio: URL `https://stream.tuodominio.it:4433`, Pagina per chi guarda
    `https://stream.tuodominio.it`.
 
 ### Aggiornare
@@ -210,7 +211,7 @@ docker rm -f lynx
 # poi di nuovo il comando "docker run" del passo 4
 ```
 
-Sul PC: `git pull` e `package.ps1`. Relay e streamer vanno aggiornati insieme.
+Sul PC: `git pull` e `package.ps1`. Relay, pagina e Lynx Studio vanno aggiornati insieme.
 
 Per **cambiare il token** (per esempio se è finito in mani sbagliate): ricrea `lynx.env`,
 ricrea il container (`docker restart` non rilegge il file: `docker rm -f lynx` e `docker run`,
@@ -219,14 +220,14 @@ negli streamer.
 
 ### Se qualcosa non va
 
-I messaggi dello streamer si leggono con **Mostra messaggi**, sopra il tasto di avvio.
+I messaggi di Lynx Studio si leggono con **Mostra messaggi**, sopra il tasto di avvio.
 
 | Sintomo | Cosa controllare |
 |---|---|
 | **Vai in diretta** è spento | il testo sopra il tasto dice quale campo manca o è sbagliato |
 | `connect failed` ripetuto | URL e porta, DNS, porta UDP aperta, certificato valido, token uguale a quello del server (`docker logs lynx` segnala `bad token`) |
 | La pagina si apre ma non arriva il video | porta UDP chiusa nel firewall, oppure rete di chi guarda che blocca UDP |
-| Lo streamer si ferma subito | apri i messaggi: encoder non adatto alla GPU, codec AV1 non supportato, dispositivo già in uso |
+| Lynx Studio ferma subito la diretta | apri i messaggi: encoder non adatto alla GPU, codec AV1 non supportato, dispositivo già in uso |
 | Video a scatti | upload insufficiente: abbassa bitrate e layer, o aumenta il buffer anti-scatti |
 | Eco | usa le cuffie; non guardare la stanza sullo stesso PC che trasmette |
 
@@ -266,7 +267,7 @@ regola, altrimenti copre quella incorporata.
 
 Banda del server: circa (somma dei bitrate dei layer guardati) × numero di viewer.
 
-## Streamer (Windows, GPU NVIDIA o AMD)
+## Lynx Studio (Windows, GPU NVIDIA o AMD)
 
 ### Exe autonomo
 
@@ -276,7 +277,7 @@ Sul PC che compila (Rust, Git for Windows per `xz`, `winget install Gyan.FFmpeg`
 powershell -ExecutionPolicy Bypass -File package.ps1
 ```
 
-`dist\lynx-stream.exe` (~67 MB) contiene ffmpeg: sul PC dello streamer non serve installare
+`dist\lynx-studio.exe` (~67 MB) contiene ffmpeg: sul PC dello streamer non serve installare
 altro oltre al driver della GPU. Al primo avvio scompatta ffmpeg in `%LOCALAPPDATA%\Lynx`
 (qualche secondo, circa 220 MB su disco) e rimuove le copie delle versioni precedenti.
 La build ffmpeg di Gyan è GPLv3: se distribuisci l'exe ad altri devi rispettare quella licenza
@@ -312,7 +313,7 @@ Servono `--server` e il token (`--token` o la variabile `LYNX_TOKEN`).
 
 ```powershell
 $env:LYNX_TOKEN = "<token>"
-lynx-stream --server https://stream.tuodominio.it:4433 --room gta6
+lynx-studio --server https://stream.tuodominio.it:4433 --room gta6
 ```
 
 ### Scelta dello schermo
@@ -332,11 +333,12 @@ si usa il principale. Per cambiare schermo bisogna riavviare lo streamer.
 
 ### Una sola finestra
 
-Nella finestra dello streamer scegli **Condividi → una finestra** e selezionala dal menu.
+Nella finestra di Lynx Studio scegli **Condividi → una finestra** e selezionala dal menu.
 Da terminale: `--window "parte del titolo"` (deve indicare una sola finestra).
 
 - Si trasmette solo il contenuto della finestra: ciò che le sta sopra non si vede.
-- L'audio resta quello di tutto il PC; per escluderlo togli la spunta o usa `--no-audio`.
+- L'audio di sistema resta quello di tutto il PC; per escluderlo togli la spunta o usa
+  `--no-audio`.
 - Ridotta a icona non produce immagini: gli spettatori vedono l'ultimo frame finché la
   riapri. Se la chiudi lo streamer si ferma.
 - La dimensione trasmessa è quella all'avvio; ridimensionandola l'immagine viene adattata
@@ -353,23 +355,31 @@ terminale: `--video-device "parte del nome"`.
   alta, fino agli FPS impostati.
 - Il dispositivo si apre una volta sola: se un altro programma lo sta usando lo streamer
   si ferma. I livelli di qualità si ridimensionano sulla CPU.
-- L'audio non segue il dispositivo: in **Sorgente audio** scegli il suo ingresso.
+- L'audio non segue il dispositivo: in **Audio di sistema** scegli il suo ingresso.
 - Mentre trasmetti la finestra mostra l'anteprima (30 fps) e, con **Ascolto** attivo, senti
   l'ingresso scelto sul dispositivo di uscita predefinito di Windows. Da terminale: `--hear`.
 
-### Sorgente audio
+### Audio di sistema e microfono
 
-Di default si trasmette ciò che senti sul dispositivo predefinito di Windows. Nella
-finestra dello streamer, **Sorgente audio** permette di scegliere:
+Sono due tracce separate, ognuna con la sua sorgente e il suo volume (da 0 a 200%), regolabile
+anche durante la diretta. La pagina di chi guarda le mescola: va aggiornata insieme a Lynx
+Studio.
+
+**Audio di sistema** (acceso di default) è ciò che senti sul dispositivo predefinito. In
+**Sorgente** puoi scegliere:
 
 - **Uscita**: tutto ciò che viene riprodotto su quel dispositivo (cuffie, casse, cavo
   virtuale);
-- **Ingresso**: ciò che registra (microfono, linea, scheda di acquisizione).
+- **Ingresso**: ciò che registra, per esempio una scheda di acquisizione.
 
-Da terminale: `--audio-device "parte del nome"` (un nome inesistente stampa l'elenco).
-Si usa una sola sorgente alla volta. Se il dispositivo scelto non c'è, lo streamer non
-parte, invece di trasmetterne un altro. Per sentire gioco senza le voci di Discord,
-manda il gioco o Discord su un'uscita diversa e scegli quella del gioco.
+**Microfono** (spento di default) usa il dispositivo di registrazione predefinito o quello
+scelto in **Sorgente**. Usate le cuffie, altrimenti il microfono riprende le casse.
+
+Da terminale: `--audio-device "parte del nome"`, `--mic` oppure `--mic-device "parte del nome"`
+(un nome inesistente stampa l'elenco), `--audio-volume 80`, `--mic-volume 150`; `--no-audio`
+toglie solo l'audio di sistema. Se un dispositivo scelto non c'è, la diretta non parte, invece
+di trasmetterne un altro. `--audio-kbps` vale per ciascuna traccia. Per sentire gioco senza le
+voci di Discord, manda il gioco o Discord su un'uscita diversa e scegli quella del gioco.
 
 ### Stanze e passcode
 
@@ -405,7 +415,7 @@ versione precedente.
 Cattura lo schermo intero (il gioco in fullscreen senza bordi o in finestra
 funziona; anche l'anteprima di una capture card per le console).
 
-## Streamer su Mac (sperimentale)
+## Lynx Studio su Mac (sperimentale)
 
 Solo uno schermo intero, in H.264 sull'encoder hardware (VideoToolbox). Serve un Mac con Apple
 Silicon e, per l'audio di sistema, macOS 14.6 o successivo.
@@ -418,7 +428,7 @@ brew install ffmpeg
 ./package.sh
 ```
 
-Il risultato è `dist/Lynx Streamer.app` (con lo zip accanto): contiene ffmpeg, si apre con un
+Il risultato è `dist/Lynx Studio.app` (con lo zip accanto): contiene ffmpeg, si apre con un
 doppio clic e si configura come su Windows. Se la dai ad altri:
 
 - funziona dalla versione di macOS delle librerie incluse in poi (lo script la stampa): Homebrew
@@ -431,7 +441,7 @@ doppio clic e si configura come su Windows. Se la dai ad altri:
 
 Al primo avvio della diretta concedi il permesso di **registrazione dello schermo**
 (Impostazioni di Sistema > Privacy e sicurezza), poi chiudi e riapri l'app; macOS chiede conferma
-anche per registrare l'audio di sistema.
+anche per registrare l'audio di sistema e, se lo attivi, il microfono.
 
 - L'immagine parte con il lato lungo di al massimo 1920 pixel, in tre layer (sorgente, 720p,
   480p): lo scaling avviene sulla CPU e un M1 Pro non regge 60 fps con layer più grandi.
