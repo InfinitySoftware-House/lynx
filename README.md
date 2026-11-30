@@ -25,6 +25,8 @@ The streamer window and the viewer page are currently in Italian.
   the best layer their connection sustains.
 - **No growing delay**: late frames are dropped, the viewer steps down a layer and resumes at the
   next keyframe.
+- **One upload**: the streamer sends each layer once, however many people watch. The relay is an
+  SFU: it forwards every frame as received and never re-encodes.
 - **Audio** over QUIC datagrams, each packet also carrying the previous one.
 - **AV1** by default (10-bit on NVENC), H.264 as a fallback.
 
@@ -182,7 +184,9 @@ On the server run `git pull`, then rebuild and recreate the container (step 3). 
 `git pull` and `package.ps1`. Update relay and streamer together. With the nginx setup,
 `deploy/deploy.sh relay` does the server part.
 
-Server bandwidth is roughly the bitrate of the watched layer × number of viewers.
+Streamer upload is roughly the **sum** of all layers, watched or not: on a slow line keep two,
+for example `--layers "source:5000,480:1200"`. Server bandwidth is roughly the bitrate of the
+watched layer × number of viewers.
 
 ## Known limits
 

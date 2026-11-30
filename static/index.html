@@ -235,6 +235,7 @@ let room = '', password = '', rooms = []; // room '' = the home page
 let wt = null, init = null, ctlWriter = null;
 let session = 0; // bumped on join and leave, so an abandoned connect loop stops
 let vdec = null, curLayer = -1, needKey = true, expect = 0, pending = new Map(), shown = [], lastShow = 0;
+let ahead = []; // deltas that arrived before their keyframe
 let actx = null, gain = null, adec = null, aNext = 0, aExpect = -1;
 const st = { bytes: 0, frames: 0, resets: 0 };
 
@@ -644,7 +645,7 @@ async function readStreams(t) {
 function resetVideo() {
   if (vdec && vdec.state !== 'closed') vdec.close();
   shown.forEach(f => f.close()); shown = [];
-  vdec = null; curLayer = -1; needKey = true; pending.clear();
+  vdec = null; curLayer = -1; needKey = true; pending.clear(); ahead = [];
 }
 
 function configure(layer) {
@@ -667,9 +668,12 @@ function configure(layer) {
 function onVideo(h, data) {
   if (!init || !init.layers[h.layer]) return;
   if (h.layer !== curLayer || needKey) {
-    if (!h.key) return;
+    // Each frame has its own stream, and a small delta can finish before the big keyframe.
+    if (!h.key) { ahead.push({ h, data }); if (ahead.length > 30) ahead.shift(); return; }
+    const early = ahead.filter(f => f.h.layer === h.layer && f.h.seq > h.seq);
     if (h.layer !== curLayer || !vdec || vdec.state === 'closed') configure(h.layer);
-    needKey = false; pending.clear(); expect = h.seq;
+    needKey = false; pending.clear(); ahead = []; expect = h.seq;
+    for (const f of early) pending.set(f.h.seq, f);
   }
   if (h.seq < expect) return;
   if (h.key && h.seq > expect) {           // relay skipped ahead: jump to this keyframe

@@ -25,6 +25,8 @@ tuo server.
 - **Niente coda di ritardo**: se il frame più vecchio non ancora consegnato supera
   circa RTT×1,5 + 300 ms, il relay resetta i frame in volo, scende di un layer e
   riparte dal keyframe successivo. Ogni 8 s (con backoff) prova a risalire.
+- **Un solo invio**: lo streamer manda ogni layer una volta sola, qualunque sia il numero di
+  spettatori. Il relay è un SFU: inoltra ogni frame così come lo riceve, senza ricodificare.
 - **Audio** su datagram QUIC (nessuna ritrasmissione); ogni pacchetto porta anche il
   precedente, quindi una singola perdita si recupera senza ritardo.
 - **AV1** per default: a parità di bitrate rende molto meglio di H.264. Su NVENC è

@@ -26,9 +26,12 @@ Tra parentesi le parti toccate (un cambio al relay richiede di riavviarlo).
 
 Misurare prima di cambiare, soprattutto il buffer.
 
-- [ ] **P** Blocco al cambio di qualità: un delta che arriva al relay prima del suo keyframe viene
-      scartato e il viewer lo aspetta a lungo. Rimandare i delta dalla cache e far saltare il
-      buco al viewer dopo un timeout breve. (relay `Fwd::on_packet`, pagina)
+- [x] **P** Blocco al cambio di qualità: un delta che arrivava prima del suo keyframe veniva
+      scartato e il viewer lo aspettava a lungo. (relay `Room::cache` e `Fwd::on_packet`, pagina)
+- [ ] **P** Saltare dopo un timeout breve il buco lasciato da un fotogramma perso per strada: oggi
+      il viewer aspetta fino a 120 fotogrammi. (pagina)
+- [ ] **M** Non caricare i livelli che nessuno guarda: il relay lo dice allo streamer, che oggi li
+      invia sempre tutti. (relay, streamer)
 - [ ] **P** Fotogrammi scartati in silenzio quando la coda di invio è piena: il numero di sequenza
       è assegnato dopo, quindi nessuno nota il buco e l'immagine si corrompe fino al keyframe
       successivo. Segnalare lo scarto e ripartire da un keyframe. (streamer `read_layer`)

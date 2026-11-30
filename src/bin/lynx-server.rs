@@ -82,6 +82,7 @@ struct Room {
     publisher: Mutex<Option<Connection>>,
     /// Per layer: last keyframe + the frames after it. A joining viewer gets it at once,
     /// so it sees a picture immediately even on a static screen (no frames are produced).
+    /// Until a layer's first keyframe lands it holds only the deltas that got here before it.
     gop: Mutex<Vec<Vec<Packet>>>,
 }
 
@@ -96,19 +97,32 @@ impl Room {
             g.resize(l + 1, Vec::new());
         }
         let c = &mut g[l];
-        // Frames are read concurrently, so they can land slightly out of order.
+        // Frames are read concurrently, so they can land out of order: a keyframe is big, and the
+        // small deltas that follow it often arrive first.
         if p.h.key {
-            if c.first().is_none_or(|k| p.h.seq >= k.h.seq) {
-                c.clear();
-                c.push(p.clone());
+            if c.first().is_none_or(|k| !k.h.key || p.h.seq >= k.h.seq) {
+                c.retain(|f| f.h.seq > p.h.seq);
+                c.insert(0, p.clone());
             }
-        } else if c.first().is_some_and(|k| p.h.seq > k.h.seq) {
+        } else if c.first().is_none_or(|k| !k.h.key || p.h.seq > k.h.seq) {
             if c.len() >= 900 {
                 c.clear(); // too long since a keyframe: an incomplete GOP is useless
             } else {
                 c.push(p.clone());
             }
         }
+    }
+
+    /// The cached frames that follow the keyframe `key` and are already here.
+    fn after(&self, key: &Header) -> Vec<Packet> {
+        let g = self.gop.lock().unwrap();
+        let c = g.get(key.layer as usize).map_or(&[][..], Vec::as_slice);
+        if !c.first().is_some_and(|k| k.h.key && k.h.seq == key.seq) {
+            return Vec::new();
+        }
+        let mut later = c[1..].to_vec();
+        later.sort_by_key(|p| p.h.seq);
+        later
     }
 }
 
@@ -571,7 +585,8 @@ impl Fwd {
         if p.data.len() <= HEADER_LEN || p.h.layer >= self.n_layers {
             return;
         }
-        if p.h.key && p.h.layer == self.target && self.cur != Some(self.target) {
+        let switching = p.h.key && p.h.layer == self.target && self.cur != Some(self.target);
+        if switching {
             self.cur = Some(self.target);
         }
         if self.cur != Some(p.h.layer) {
@@ -581,7 +596,13 @@ impl Fwd {
             self.congestion();
             return;
         }
+        // Deltas that overtook this keyframe were skipped while another layer was being sent. One
+        // still queued behind it goes out twice; the viewer ignores the repeat.
+        let early = if switching { self.room.after(&p.h) } else { Vec::new() };
         self.send(p);
+        for p in early {
+            self.send(p);
+        }
         self.maybe_upgrade();
     }
 
@@ -619,6 +640,117 @@ impl Fwd {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lynx::{LayerInfo, PubHello};
+    use wtransport::{ClientConfig, tls::Sha256Digest};
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    /// The relay on a free local port, plus what a client needs to reach it.
+    fn relay() -> (Arc<State>, u16, Sha256Digest) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let identity = Identity::self_signed(["127.0.0.1"]).unwrap();
+        let hash = identity.certificate_chain().as_slice()[0].hash();
+        let mut config = ServerConfig::builder().with_bind_default(0).with_identity(identity).build();
+        config.quic_config_mut().transport_config(Arc::new(transport()));
+        let endpoint = Endpoint::server(config).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let state = Arc::new(State { token: "t".into(), rooms: Mutex::default() });
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::spawn(handle(endpoint.accept().await, st.clone()));
+            }
+        });
+        (state, port, hash)
+    }
+
+    async fn dial(port: u16, hash: &Sha256Digest, path: &str) -> Connection {
+        let config = ClientConfig::builder().with_bind_default().with_server_certificate_hashes([hash.clone()]).build();
+        Endpoint::client(config).unwrap().connect(format!("https://127.0.0.1:{port}/{path}")).await.unwrap()
+    }
+
+    /// Connects a streamer announcing two layers and waits until the room is live.
+    async fn publish(st: &State, port: u16, hash: &Sha256Digest) -> (Connection, SendStream) {
+        let conn = dial(port, hash, "pub/r?token=t").await;
+        let (mut ctl, _) = conn.open_bi().await.unwrap().await.unwrap();
+        let layer = |height| LayerInfo { codec: "avc1.640028".into(), width: height * 16 / 9, height, fps: 60, kbps: height };
+        let init = StreamInit { layers: vec![layer(1080), layer(480)], audio: false, buffer_ms: 0 };
+        ctl.write_all(&frame_json(&PubHello { password: None, listed: false, init })).await.unwrap();
+        let room = st.room("r");
+        tokio::time::timeout(WAIT, room.init.subscribe().wait_for(Option::is_some)).await.unwrap().unwrap();
+        (conn, ctl)
+    }
+
+    /// Sends one frame and returns its wire bytes once the relay has taken it in.
+    async fn send_frame(st: &State, conn: &Connection, layer: u8, key: bool, seq: u32) -> Vec<u8> {
+        let mut arrived = st.room("r").tx.subscribe();
+        let mut wire = Vec::new();
+        Header { kind: KIND_VIDEO, layer, key, seq, ts_us: u64::from(seq) * 16_000 }.write(&mut wire);
+        // A keyframe is much bigger than a delta: that is why a delta can overtake it.
+        wire.extend((0..if key { 200_000 } else { 2_000 }).map(|i| (i as u32 + seq) as u8));
+        let mut s = conn.open_uni().await.unwrap().await.unwrap();
+        s.write_all(&wire).await.unwrap();
+        s.finish().await.unwrap();
+        tokio::time::timeout(WAIT, arrived.recv()).await.unwrap().unwrap();
+        wire
+    }
+
+    /// Joins as a viewer; returns once the relay is forwarding to it.
+    async fn watch(port: u16, hash: &Sha256Digest) -> (Connection, SendStream, RecvStream) {
+        let conn = dial(port, hash, "watch/r").await;
+        let (mut send, mut recv) = tokio::time::timeout(WAIT, conn.accept_bi()).await.unwrap().unwrap();
+        send.write_all(&frame_json(&serde_json::json!({ "password": "" }))).await.unwrap();
+        let init: Option<StreamInit> = tokio::time::timeout(WAIT, read_json(&mut recv)).await.unwrap().unwrap();
+        assert_eq!(init.unwrap().layers.len(), 2);
+        (conn, send, recv)
+    }
+
+    /// The next `n` frames this viewer receives, oldest first.
+    async fn receive(conn: &Connection, n: usize) -> Vec<Vec<u8>> {
+        let mut got = Vec::new();
+        while got.len() < n {
+            let mut s = tokio::time::timeout(WAIT, conn.accept_uni()).await.expect("frame missing").unwrap();
+            got.push(s.quic_stream_mut().read_to_end(MAX_FRAME).await.unwrap());
+        }
+        got.sort_by_key(|b| Header::parse(b).map(|h| (h.layer, h.seq)));
+        got
+    }
+
+    #[tokio::test]
+    async fn one_upload_reaches_every_viewer_byte_for_byte() {
+        let (st, port, hash) = relay();
+        let (cam, _ctl) = publish(&st, port, &hash).await;
+        // Automatic viewers start one step below the best layer.
+        let mut viewers = Vec::new();
+        for _ in 0..3 {
+            viewers.push(watch(port, &hash).await);
+        }
+        let mut sent = Vec::new();
+        for (key, seq) in [(true, 0), (false, 1), (false, 2)] {
+            send_frame(&st, &cam, 0, key, seq).await;
+            sent.push(send_frame(&st, &cam, 1, key, seq).await);
+        }
+        for (conn, ..) in &viewers {
+            assert_eq!(receive(conn, 3).await, sent);
+        }
+    }
+
+    #[tokio::test]
+    async fn delta_that_overtakes_its_keyframe_is_not_lost() {
+        let (st, port, hash) = relay();
+        let (cam, _ctl) = publish(&st, port, &hash).await;
+        let (early_bird, ..) = watch(port, &hash).await;
+        // First keyframe of the stream: the viewer is waiting for it.
+        let delta = send_frame(&st, &cam, 1, false, 1).await;
+        let key = send_frame(&st, &cam, 1, true, 0).await;
+        assert_eq!(receive(&early_bird, 2).await, [key, delta]);
+
+        // A later keyframe: whoever joins afterwards gets the whole group from the cache.
+        let delta = send_frame(&st, &cam, 1, false, 3).await;
+        let key = send_frame(&st, &cam, 1, true, 2).await;
+        let (late, ..) = watch(port, &hash).await;
+        assert_eq!(receive(&late, 2).await, [key, delta]);
+    }
 
     #[test]
     fn passcode_gate() {
