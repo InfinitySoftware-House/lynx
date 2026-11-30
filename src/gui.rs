@@ -33,7 +33,7 @@ use windows_sys::Win32::{
 };
 
 use crate::app::{AudioDevice, CODECS, DEFAULT_LAYERS, ENCODERS};
-use crate::{MAX_VOLUME, volume_line};
+use crate::{MAX_VOLUME, read_preview_header, volume_line};
 #[cfg(target_os = "macos")]
 use crate::mac::pick_config;
 
@@ -413,7 +413,15 @@ type Frame = Arc<Mutex<Option<egui::ColorImage>>>;
 
 /// Reads the streamer's raw preview until it stops. Always draining: a full pipe would stall ffmpeg.
 fn read_preview(mut out: impl Read, frame: &Frame, ctx: &egui::Context) {
-    let (w, h) = crate::app::PREVIEW;
+    let mut header = [0; 12];
+    if out.read_exact(&mut header).is_err() {
+        return;
+    }
+    let Some((w, h)) = read_preview_header(&header) else {
+        let _ = std::io::copy(&mut out, &mut std::io::sink());
+        return;
+    };
+    let (w, h) = (w as usize, h as usize);
     let mut buf = vec![0; w * h * 4];
     while out.read_exact(&mut buf).is_ok() {
         *frame.lock().unwrap() = Some(egui::ColorImage::from_rgba_premultiplied([w, h], &buf));
@@ -801,10 +809,7 @@ impl App {
     /// The big preview on the left: what is shared, live or about to be.
     fn stage(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
-        let width = avail.x.min(avail.y * 16.0 / 9.0).max(0.0);
-        let size = vec2(width, width * 9.0 / 16.0);
         let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
-        let fitted = Rect::from_center_size(rect.center(), size);
         let live = self.child.is_some();
         let radius = if self.fullscreen { 0 } else { 14 };
         let mut toggle = false;
@@ -812,6 +817,10 @@ impl App {
         match &self.preview {
             Some(t) if self.s.show_preview => {
                 ui.painter().rect_filled(rect, radius, Color32::BLACK);
+                // As large as fits, in the shared source's own shape.
+                let source = t.size_vec2();
+                let size = source * (avail.x / source.x).min(avail.y / source.y).max(0.0);
+                let fitted = Rect::from_center_size(rect.center(), size);
                 ui.put(fitted, egui::Image::new((t.id(), size)).corner_radius(radius));
                 // Before the buttons, which have to stay on top.
                 let picture = ui.interact(rect, ui.scope_id().with("preview"), egui::Sense::click());
