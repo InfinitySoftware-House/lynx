@@ -237,6 +237,47 @@ impl Settings {
         }
     }
 
+    /// What the preview shows: a change of any of these needs another one.
+    fn source_key(&self) -> String {
+        if self.share_device {
+            format!("device {}", self.video_device)
+        } else if self.share_window {
+            format!("window {}", self.hwnd)
+        } else {
+            format!("screen {}", self.monitor)
+        }
+    }
+
+    /// The option choosing what is shared.
+    fn source_arg(&self) -> String {
+        if self.share_device {
+            format!("--video-device={}", self.video_device)
+        } else if self.share_window {
+            format!("--hwnd={}", self.hwnd)
+        } else {
+            format!("--monitor={}", self.monitor)
+        }
+    }
+
+    /// The streamer showing the source without going live; `None` while none is chosen.
+    fn preview_command(&self, exe: &Path) -> Option<Command> {
+        let chosen = if self.share_device { !self.video_device.is_empty() } else { !self.share_window || self.hwnd != 0 };
+        chosen.then(|| {
+            let mut c = Command::new(exe);
+            c.args([
+                "--preview-only".to_string(),
+                // Required by the command line, not used: nothing is sent.
+                "--server=-".into(),
+                "--room=-".into(),
+                "--token=-".into(),
+                self.source_arg(),
+                format!("--ffmpeg={}", self.ffmpeg.trim()),
+                "--stop-on-stdin-close".into(),
+            ]);
+            c
+        })
+    }
+
     /// The streamer command. Passcode and token go in the environment, not in the visible command
     /// line, and replace whatever this PC has there.
     fn command(&self, exe: &Path) -> Command {
@@ -244,13 +285,7 @@ impl Settings {
         c.args([
             format!("--server={}", trimmed(&self.server)),
             format!("--room={}", self.room.trim()),
-            if self.share_device {
-                format!("--video-device={}", self.video_device)
-            } else if self.share_window {
-                format!("--hwnd={}", self.hwnd)
-            } else {
-                format!("--monitor={}", self.monitor)
-            },
+            self.source_arg(),
             format!("--fps={}", self.fps),
             format!("--layers={}", self.layers.trim()),
             format!("--codec={}", self.codec),
@@ -394,6 +429,18 @@ fn push(log: &Log, line: String) {
     l.push_back(line);
 }
 
+/// Why the preview stopped, from the last messages of the process that made it.
+fn explain(log: &VecDeque<String>) -> String {
+    if log.iter().any(|l| l.contains("screen recording is not allowed")) {
+        return "Consenti a Lynx Studio la registrazione dello schermo in Impostazioni di Sistema > Privacy e \
+                sicurezza, poi chiudi e riapri l'app. Se risulta già consentita, toglila dall'elenco e consentila \
+                di nuovo."
+            .into();
+    }
+    let said: Vec<&str> = log.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    said[said.len().saturating_sub(4)..].join(" ")
+}
+
 /// Whether the streamer's latest news about the server is that it is connected.
 fn connected<'a>(log: impl DoubleEndedIterator<Item = &'a String>) -> bool {
     log.rev()
@@ -425,6 +472,34 @@ fn clock(d: Duration) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
 }
 
+/// The streamer showing the source while not live.
+struct Idle {
+    /// `source_key` it was started for.
+    key: String,
+    /// `None` once it stopped by itself; kept so that it is not started again and again.
+    child: Option<Child>,
+    /// What it said, to explain a failure.
+    log: Log,
+}
+
+impl Idle {
+    /// Closes its input and waits: a killed streamer would leave its ffmpeg running, and a
+    /// video device can be open only once.
+    fn stop(mut self) {
+        let Some(mut c) = self.child.take() else { return };
+        drop(c.stdin.take());
+        let since = Instant::now();
+        while matches!(c.try_wait(), Ok(None)) {
+            if since.elapsed() > Duration::from_secs(2) {
+                let _ = c.kill();
+                let _ = c.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 struct App {
     s: Settings,
     section: Section,
@@ -441,6 +516,7 @@ struct App {
     preview: Option<egui::TextureHandle>,
     /// The running streamer was asked for preview pictures.
     previewing: bool,
+    idle: Option<Idle>,
     /// The preview fills the whole screen.
     fullscreen: bool,
     show_log: bool,
@@ -457,23 +533,34 @@ impl App {
         if let Err(e) = save(&self.s) {
             push(&self.log, format!("impostazioni non salvate: {e:#}"));
         }
-        let mut command = self.s.command(&std::env::current_exe()?);
+        self.stop_idle();
+        let command = self.s.command(&std::env::current_exe()?);
+        self.log.lock().unwrap().clear();
+        let child = self.spawn(command, self.s.show_preview, self.log.clone(), ctx)?;
+        self.previewing = self.s.show_preview;
+        self.child = Some(child);
+        self.started = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Runs the streamer: its messages go to `log`, its preview, if asked for, to the window.
+    fn spawn(&mut self, mut command: Command, preview: bool, log: Log, ctx: &egui::Context) -> Result<Child> {
         command
             .stdin(Stdio::piped()) // closing it is the stop signal, also if this window dies
-            .stdout(if self.s.show_preview { Stdio::piped() } else { Stdio::null() })
+            .stdout(if preview { Stdio::piped() } else { Stdio::null() })
             .stderr(Stdio::piped());
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         let mut child = command.spawn().context("avvio dello streamer")?;
+        // A new one: a process that is ending cannot write into it.
         self.frame = Frame::default();
-        self.previewing = self.s.show_preview;
+        self.preview = None;
         if let Some(out) = child.stdout.take() {
             let (frame, ctx) = (self.frame.clone(), ctx.clone());
             std::thread::spawn(move || read_preview(out, &frame, &ctx));
         }
         let err = child.stderr.take().unwrap();
-        let (log, ctx) = (self.log.clone(), ctx.clone());
-        log.lock().unwrap().clear();
+        let ctx = ctx.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(err).split(b'\n') {
                 let Ok(line) = line else { break };
@@ -481,9 +568,44 @@ impl App {
                 ctx.request_repaint();
             }
         });
-        self.child = Some(child);
-        self.started = Some(Instant::now());
-        Ok(())
+        Ok(child)
+    }
+
+    fn stop_idle(&mut self) {
+        if let Some(idle) = self.idle.take() {
+            idle.stop();
+            self.preview = None;
+        }
+    }
+
+    /// While not live, keeps the preview of the chosen source running, if it is wanted.
+    fn follow_source(&mut self, ctx: &egui::Context) {
+        if self.child.is_some() {
+            return;
+        }
+        let exe = std::env::current_exe().ok().filter(|_| self.s.show_preview);
+        let Some(command) = exe.and_then(|exe| self.s.preview_command(&exe)) else {
+            self.stop_idle();
+            return;
+        };
+        let key = self.s.source_key();
+        if let Some(idle) = &mut self.idle
+            && idle.key == key
+        {
+            let ended = idle.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None)));
+            if ended {
+                idle.child = None;
+                self.preview = None;
+            } else if idle.child.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            return;
+        }
+        self.stop_idle();
+        let log = Log::default();
+        let child = self.spawn(command, true, log.clone(), ctx);
+        let child = child.map_err(|e| push(&log, format!("{e:#}"))).ok();
+        self.idle = Some(Idle { key, child, log });
     }
 
     /// The settings of the chosen section.
@@ -548,8 +670,8 @@ impl App {
             }
         });
         card(ui, "Anteprima", |ui| {
-            ui.checkbox(&mut s.show_preview, "Mostra l'anteprima in diretta");
-            hint(ui, "Vedi qui ciò che mandi. Spegnila se il computer fatica.");
+            ui.checkbox(&mut s.show_preview, "Mostra l'anteprima");
+            hint(ui, "Vedi qui ciò che mandi, anche prima della diretta. Spegnila se il computer fatica.");
         });
         card(ui, "Qualità", |ui| {
             let label = caption(ui, "Bitrate massimo");
@@ -676,7 +798,7 @@ impl App {
         }
     }
 
-    /// The big preview on the left: what is being sent, once live.
+    /// The big preview on the left: what is shared, live or about to be.
     fn stage(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
         let width = avail.x.min(avail.y * 16.0 / 9.0).max(0.0);
@@ -688,7 +810,7 @@ impl App {
         let mut toggle = false;
         let corner = |x: f32| Rect::from_min_size(pos2(x, rect.max.y - 48.0), vec2(150.0, 34.0));
         match &self.preview {
-            Some(t) if live && self.s.show_preview => {
+            Some(t) if self.s.show_preview => {
                 ui.painter().rect_filled(rect, radius, Color32::BLACK);
                 ui.put(fitted, egui::Image::new((t.id(), size)).corner_radius(radius));
                 // Before the buttons, which have to stay on top.
@@ -698,8 +820,13 @@ impl App {
                     let name = if self.fullscreen { "Esci (Esc)" } else { "Schermo intero (F)" };
                     ui.put(corner(rect.max.x - 164.0), egui::Button::new(name).fill(BG).corner_radius(10))
                 });
+                // F typed in a field is just a letter.
+                let typing = ui.ctx().egui_wants_keyboard_input();
                 let (f, esc) = ui.input(|i| (i.key_pressed(egui::Key::F), i.key_pressed(egui::Key::Escape)));
-                toggle = f || (self.fullscreen && esc) || picture.double_clicked() || button.is_some_and(|b| b.clicked());
+                toggle = (f && !typing)
+                    || (self.fullscreen && esc)
+                    || picture.double_clicked()
+                    || button.is_some_and(|b| b.clicked());
                 if !self.fullscreen {
                     let hide = egui::Button::new("Nascondi anteprima").fill(BG).corner_radius(10);
                     if ui.put(corner(rect.min.x + 14.0), hide).clicked() {
@@ -707,28 +834,7 @@ impl App {
                     }
                 }
             }
-            _ => {
-                ui.painter().rect_filled(rect, 14, SURFACE);
-                let title = match (live, self.previewing && self.s.show_preview) {
-                    (true, true) => "In attesa dell'immagine…",
-                    (true, false) => "Stai trasmettendo",
-                    (false, _) => "Pronto per andare in diretta",
-                };
-                let center = rect.center();
-                let detail = self.source().to_string();
-                let p = ui.painter();
-                p.text(center - vec2(0.0, 12.0), Align2::CENTER_CENTER, title, semibold(22.0), TEXT);
-                p.text(center + vec2(0.0, 16.0), Align2::CENTER_CENTER, detail, FontId::proportional(14.0), DIM);
-                if live && !self.previewing {
-                    let note = "Anteprima spenta: si attiva nella sezione Video prima di andare in diretta.";
-                    p.text(center + vec2(0.0, 44.0), Align2::CENTER_CENTER, note, FontId::proportional(12.0), DIM);
-                } else if live && !self.s.show_preview {
-                    let show = Rect::from_center_size(center + vec2(0.0, 58.0), vec2(170.0, 34.0));
-                    if ui.put(show, egui::Button::new("Mostra anteprima").corner_radius(10)).clicked() {
-                        self.s.show_preview = true;
-                    }
-                }
-            }
+            _ => self.no_picture(ui, rect),
         }
         if !self.fullscreen {
             ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, LINE), StrokeKind::Inside);
@@ -866,6 +972,48 @@ impl App {
             for line in changed {
                 let _ = writeln!(stdin, "{line}");
             }
+        }
+    }
+
+    /// The preview area when there is no picture: why, and what to do about it.
+    fn no_picture(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let live = self.child.is_some();
+        // The preview that stopped by itself says why in its last message.
+        let failure = self.idle.as_ref().filter(|i| !live && i.child.is_none() && self.s.show_preview);
+        let failure = failure.map(|i| explain(&i.log.lock().unwrap()));
+        let starting = !live && self.idle.as_ref().is_some_and(|i| i.child.is_some());
+        let title = if failure.is_some() {
+            "Anteprima non disponibile"
+        } else if live && self.previewing && self.s.show_preview {
+            "In attesa dell'immagine…"
+        } else if live {
+            "Stai trasmettendo"
+        } else if starting {
+            "Preparo l'anteprima…"
+        } else {
+            "Pronto per andare in diretta"
+        };
+        let center = rect.center();
+        let detail = self.source().to_string();
+        let p = ui.painter();
+        p.rect_filled(rect, 14, SURFACE);
+        p.text(center - vec2(0.0, 12.0), Align2::CENTER_CENTER, title, semibold(22.0), TEXT);
+        p.text(center + vec2(0.0, 16.0), Align2::CENTER_CENTER, detail, FontId::proportional(14.0), DIM);
+        let button = Rect::from_center_size(center + vec2(0.0, 58.0), vec2(170.0, 34.0));
+        if let Some(why) = failure {
+            let space = Rect::from_center_size(center + vec2(0.0, 118.0), vec2(rect.width() * 0.8, 70.0));
+            ui.put(space, egui::Label::new(RichText::new(why).small().color(DIM)).wrap());
+            if ui.put(button, egui::Button::new("Riprova").corner_radius(10)).clicked() {
+                self.idle = None; // started again at the next frame
+            }
+        } else if live && !self.previewing {
+            let note = "Anteprima spenta in questa diretta: tornerà alla prossima.";
+            let at = center + vec2(0.0, 44.0);
+            ui.painter().text(at, Align2::CENTER_CENTER, note, FontId::proportional(12.0), DIM);
+        } else if !self.s.show_preview
+            && ui.put(button, egui::Button::new("Mostra anteprima").corner_radius(10)).clicked()
+        {
+            self.s.show_preview = true;
         }
     }
 
@@ -1153,8 +1301,10 @@ impl eframe::App for App {
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             }
         }
+        self.follow_source(ui.ctx());
         let new = self.frame.lock().unwrap().take();
-        if let (true, Some(image)) = (self.child.is_some(), new) {
+        let showing = self.child.is_some() || self.idle.as_ref().is_some_and(|i| i.child.is_some());
+        if let (true, Some(image)) = (showing, new) {
             match &mut self.preview {
                 Some(t) => t.set(image, egui::TextureOptions::LINEAR),
                 None => self.preview = Some(ui.ctx().load_texture("preview", image, egui::TextureOptions::LINEAR)),
@@ -1214,6 +1364,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.stop_idle();
         let _ = save(&self.s);
     }
 }
@@ -1340,6 +1491,7 @@ fn window() -> Result<()> {
         frame: Frame::default(),
         preview: None,
         previewing: false,
+        idle: None,
         fullscreen: false,
         show_log: false,
         started: None,
@@ -1497,6 +1649,29 @@ mod tests {
         let asked = |s: Settings| s.command(Path::new("x")).get_args().any(|a| a == "--preview");
         assert!(asked(ready()), "on by default, for screens too");
         assert!(!asked(Settings { show_preview: false, ..ready() }));
+    }
+
+    #[test]
+    fn preview_before_going_live_needs_only_a_source() {
+        let command = |s: &Settings| s.preview_command(Path::new("x"));
+        let c = command(&Settings { token: "s3cret".into(), password: "s3cret".into(), ..Default::default() }).expect("a screen needs no server");
+        assert!(c.get_args().all(|a| !a.to_str().unwrap().contains("s3cret")), "secret on command line");
+        let line = ["x".into()].into_iter().chain(c.get_args().map(|a| a.to_os_string()));
+        let parsed = crate::app::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap();
+        assert!(parsed.preview_only && c.get_envs().next().is_none(), "no secrets");
+        assert!(command(&Settings { share_device: true, ..ready() }).is_none(), "no device chosen yet");
+        assert!(command(&Settings { share_window: true, ..ready() }).is_none(), "no window chosen yet");
+        let other = Settings { monitor: 1, ..ready() };
+        assert_ne!(ready().source_key(), other.source_key());
+        assert_eq!(ready().source_key(), Settings { room: "x".into(), ..ready() }.source_key());
+    }
+
+    #[test]
+    fn a_stopped_preview_says_why() {
+        let log = |lines: &[&str]| explain(&lines.iter().map(|l| l.to_string()).collect());
+        assert_eq!(log(&["Error: starting ffmpeg", "", "Caused by:", "    not found"]), "Error: starting ffmpeg Caused by: not found");
+        assert!(log(&["Error: screen recording is not allowed: x"]).starts_with("Consenti a Lynx Studio"));
+        assert_eq!(log(&[]), "");
     }
 
     #[test]

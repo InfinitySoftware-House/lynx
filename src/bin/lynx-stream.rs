@@ -615,6 +615,10 @@ mod app {
         /// Write a small raw picture of what is shared to stdout: the settings window's preview.
         #[arg(long, hide = true)]
         pub(crate) preview: bool,
+        /// Send nothing: only write the preview of the source, until stdin closes. How the
+        /// settings window shows it before going live. Server, room and token are not used.
+        #[arg(long, hide = true, requires = "stop_on_stdin_close")]
+        pub(crate) preview_only: bool,
         /// Seconds between keyframes (= worst-case wait when a viewer joins or switches layer).
         #[arg(long, default_value_t = 2)]
         gop_sec: u32,
@@ -755,6 +759,14 @@ mod app {
         {
             a.ffmpeg = mac::find_ffmpeg(&a.ffmpeg);
         }
+        if a.preview_only {
+            // Watched from the start: looking for the source can take seconds.
+            let mut stop = stdin_closed(None);
+            return tokio::select! {
+                r = preview_only(a) => r,
+                _ = stop.recv() => Ok(()),
+            };
+        }
         let (capture, sw, sh, fps) = select_capture(&a).await?;
         if a.preset == "auto" {
             a.preset = if sh > 1440 { "p5" } else { "p7" }.into();
@@ -801,8 +813,15 @@ mod app {
                 let dead = spawn_video(&a, *source, &layers, start, tx.clone()).await?;
                 if a.preview {
                     // Without a preview the stream is still good.
-                    if let Err(e) = spawn_preview(&a.ffmpeg, *source) {
-                        eprintln!("preview unavailable: {e:#}");
+                    match spawn_preview(&a.ffmpeg, *source) {
+                        Ok(mut ended) => {
+                            tokio::spawn(async move {
+                                if let Some(why) = ended.recv().await {
+                                    eprintln!("{why}");
+                                }
+                            });
+                        }
+                        Err(e) => eprintln!("preview unavailable: {e:#}"),
                     }
                 }
                 dead
@@ -834,19 +853,8 @@ mod app {
         }
         drop(tx);
 
-        let (stop_tx, mut stop) = mpsc::channel::<()>(1);
-        if a.stop_on_stdin_close {
-            // A plain thread: a pending tokio stdin read would keep the runtime from shutting down.
-            std::thread::spawn(move || {
-                for line in std::io::stdin().lines() {
-                    let Ok(line) = line else { break };
-                    if let Some((track, percent)) = parse_volume_line(&line) {
-                        volumes[track].store(percent, Ordering::Relaxed);
-                    }
-                }
-                let _ = stop_tx.blocking_send(());
-            });
-        }
+        // Without the option nothing ever arrives on it.
+        let mut stop = if a.stop_on_stdin_close { stdin_closed(Some(volumes)) } else { mpsc::channel(1).1 };
 
         let r = tokio::select! {
             r = network(&a, PubHello { password: a.password.clone(), listed: a.listed, pausable: true, init }, rx) => r,
@@ -870,6 +878,46 @@ mod app {
             let _ = c.kill();
         }
         r
+    }
+
+    /// Fires when stdin closes (how the settings window stops us). Until then volume changes
+    /// are read from it.
+    fn stdin_closed(volumes: Option<Arc<[AtomicU32; 2]>>) -> mpsc::Receiver<()> {
+        let (stop_tx, stop) = mpsc::channel(1);
+        // A plain thread: a pending tokio stdin read would keep the runtime from shutting down.
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines() {
+                let Ok(line) = line else { break };
+                if let (Some(volumes), Some((track, percent))) = (&volumes, parse_volume_line(&line)) {
+                    volumes[track].store(percent, Ordering::Relaxed);
+                }
+            }
+            let _ = stop_tx.blocking_send(());
+        });
+        stop
+    }
+
+    /// Writes the source's preview to stdout; returns only if the capture fails.
+    async fn preview_only(mut a: Args) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        let fps = a.fps.min(PREVIEW_FPS);
+        a.preview = true;
+        let (capture, ..) = select_capture(&a).await?;
+        // No layers: the preview is the only output.
+        #[cfg(any(windows, target_os = "macos"))]
+        let (tx, _rx) = mpsc::channel::<Msg>(1);
+        let mut dead = match &capture {
+            #[cfg(windows)]
+            Capture::Gpu(source) => spawn_preview(&a.ffmpeg, *source)?,
+            #[cfg(windows)]
+            Capture::Device(device, mode) => {
+                spawn_device(&a, device_input(device, mode, a.fps), &[], Instant::now(), tx)?
+            }
+            #[cfg(target_os = "macos")]
+            Capture::Screen(i) => spawn_device(&a, mac::screen_input(*i, fps), &[], Instant::now(), tx)?,
+        };
+        let why = dead.recv().await.unwrap_or_else(|| "the preview stopped".into());
+        bail!(why)
     }
 
     /// What to share, its picture size and its frame rate.
@@ -1515,7 +1563,7 @@ mod app {
     /// A capture of its own for the settings window's preview, writing to our stdout. Apart from
     /// the layers, so that it can fail or lag without touching what viewers get.
     #[cfg(windows)]
-    fn spawn_preview(ffmpeg: &str, source: Source) -> Result<()> {
+    fn spawn_preview(ffmpeg: &str, source: Source) -> Result<mpsc::Receiver<String>> {
         let mut child = Command::new(ffmpeg)
             .args(["-hide_banner", "-nostats", "-loglevel", "warning", "-filter_complex"])
             .arg(preview_graph(source))
@@ -1525,11 +1573,12 @@ mod app {
             .kill_on_drop(true)
             .spawn()
             .context("starting ffmpeg (preview)")?;
+        let (ended_tx, ended) = mpsc::channel(1);
         tokio::spawn(async move {
             let s = child.wait().await;
-            eprintln!("preview stopped: {s:?}");
+            let _ = ended_tx.send(format!("preview stopped: {s:?}")).await;
         });
-        Ok(())
+        Ok(ended)
     }
 
     #[cfg(windows)]

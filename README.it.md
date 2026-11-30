@@ -166,9 +166,9 @@ Poi, nelle altre sezioni:
 Premi **Vai in diretta**. Lo stato in alto diventa **In diretta** quando il relay accetta la
 connessione.
 
-In diretta la finestra mostra ciò che stai mandando. **Nascondi anteprima** la nasconde; la
-spunta in **Video**, scelta prima di andare in diretta, la spegne del tutto e risparmia un po'
-di lavoro al computer.
+La finestra mostra ciò che stai per mandare e, in diretta, ciò che mandi. **Nascondi
+anteprima** (o la spunta in **Video**) la nasconde; se è nascosta quando vai in diretta non
+viene proprio prodotta, e il computer lavora un po' di meno.
 
 ### 7. Condividi e guarda
 
