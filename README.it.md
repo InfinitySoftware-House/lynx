@@ -25,6 +25,11 @@ tuo server.
 - **Niente coda di ritardo**: se il frame più vecchio non ancora consegnato supera
   circa RTT×1,5 + 300 ms, il relay resetta i frame in volo, scende di un layer e
   riparte dal keyframe successivo. Ogni 8 s (con backoff) prova a risalire.
+- **Un solo invio**: lo streamer manda ogni layer una volta sola, qualunque sia il numero di
+  spettatori. Il relay è un SFU: inoltra ogni frame così come lo riceve, senza ricodificare.
+- **Solo ciò che si guarda**: cinque secondi dopo che un layer resta senza spettatori, lo
+  streamer smette di inviarlo. Il più piccolo parte sempre, così chi entra vede subito
+  l'immagine.
 - **Audio** su datagram QUIC (nessuna ritrasmissione); ogni pacchetto porta anche il
   precedente, quindi una singola perdita si recupera senza ritardo.
 - **AV1** per default: a parità di bitrate rende molto meglio di H.264. Su NVENC è
@@ -150,9 +155,10 @@ Poi, dall'alto:
 2. **Sorgente video**: schermo, finestra oppure dispositivo (webcam, scheda di acquisizione).
 3. **Audio di sistema**: lascia quello predefinito di Windows o scegli un altro ingresso o
    uscita. **Microfono** (spento di default) aggiunge la tua voce. Ognuno ha il suo volume.
-4. **Qualità**: parti con bitrate `auto`. L'upload necessario è circa la somma dei livelli:
-   a 1080p quasi 16 Mbps. Con una linea più lenta abbassa il bitrate massimo e riduci i
-   **Layer** nelle impostazioni avanzate, per esempio `source:5000,480:1200`.
+4. **Qualità**: parti con bitrate `auto`. Lynx Studio invia solo i livelli guardati più il più
+   piccolo; nel caso peggiore, la somma di tutti: a 1080p quasi 16 Mbps. Con una linea più lenta
+   abbassa il bitrate massimo e riduci i **Layer** nelle impostazioni avanzate, per esempio
+   `source:5000,480:1200`.
 5. GPU AMD: nelle impostazioni avanzate scegli encoder `amf`. GPU senza encoder AV1: codec
    `h264`.
 
@@ -400,7 +406,8 @@ versione precedente.
   150 ms, massimo 1000; `0` lo spegne (minimo ritardo). Non evita i blocchi dovuti a una
   rete che non regge il bitrate. Richiede relay aggiornato.
 - `--layers "source:28000,1080:10000,720:4000,480:1500"`: bitrate in kbps per layer.
-  Upload necessario ≈ somma dei bitrate.
+  Upload massimo ≈ somma dei bitrate; i livelli che nessuno guarda non vengono inviati (il più
+  piccolo sì).
 - `--codec h264`: per GPU senza encoder AV1 (+1 frame di latenza).
 - `--encoder amf`: GPU AMD.
 - `--fps 60`, `--gop-sec 2`, `--audio-kbps 64`, `--no-audio`.

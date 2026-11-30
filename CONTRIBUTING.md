@@ -16,6 +16,14 @@ first. Ideas to start from are in [TODO.md](TODO.md) (Italian).
 | `static/index.html` | viewer page, embedded in the relay |
 | `deploy/` | Docker Compose files and deploy script |
 
+## Why the relay is our own
+
+`lynx-server` is already an SFU: it takes each simulcast layer once and forwards it per viewer
+without re-encoding. LiveKit and mediasoup do that over WebRTC, so adopting one would mean
+replacing the transport end to end: the streamer's publisher, the viewer's player, passcodes and
+the room list, plus a second service to run. The gain would be viewers on browsers without
+WebTransport and WebCodecs, and bandwidth estimation. Revisit if one of those becomes necessary.
+
 ## Build and test
 
 You need stable Rust (edition 2024). On Windows also the Visual Studio C++ Build Tools, and

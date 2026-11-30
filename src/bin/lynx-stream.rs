@@ -507,7 +507,8 @@ mod app {
     use clap::Parser;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use lynx::{
-        AUDIO_MIC, AUDIO_SYSTEM, Header, KIND_AUDIO, KIND_VIDEO, LayerInfo, MAX_FRAME, PubHello, StreamInit, frame_json,
+        AUDIO_MIC, AUDIO_SYSTEM, Header, KIND_AUDIO, KIND_VIDEO, LayerInfo, MAX_FRAME, PubHello, StreamInit, Upload,
+        frame_json,
     };
     use tokio::{
         io::{AsyncRead, AsyncReadExt, BufReader},
@@ -534,7 +535,7 @@ mod app {
             WS_EX_TOOLWINDOW,
         },
     };
-    use wtransport::{ClientConfig, Connection, Endpoint, VarInt, quinn, tls::Sha256Digest};
+    use wtransport::{ClientConfig, Connection, Endpoint, RecvStream, VarInt, quinn, tls::Sha256Digest};
 
     #[cfg(windows)]
     pub(crate) const CODECS: [&str; 2] = ["av1", "h264"];
@@ -839,7 +840,7 @@ mod app {
         }
 
         let r = tokio::select! {
-            r = network(&a, PubHello { password: a.password.clone(), listed: a.listed, init }, rx) => r,
+            r = network(&a, PubHello { password: a.password.clone(), listed: a.listed, pausable: true, init }, rx) => r,
             Some(why) = dead.recv() => match capture {
                 // SAFETY: IsWindow accepts any value.
                 #[cfg(windows)]
@@ -1250,6 +1251,44 @@ mod app {
         let expected = if a.codec == "h264" { 89 } else { 90 };
         assert!(frames.iter().all(|&n| n == expected), "{frames:?}");
         assert!(first_is_key.iter().all(|&k| k == Some(true)));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn paused_layer_sends_nothing_and_comes_back_decodable() {
+        let (mut t, t0) = (LayerTx::new(), Instant::now());
+        let ms = |n| t0 + Duration::from_millis(n);
+        let patience = Duration::from_secs(3);
+        let seqs = |frames: &[Bytes]| frames.iter().map(|f| Header::parse(f).unwrap().seq).collect::<Vec<_>>();
+        let offer = |t: &mut LayerTx, key, at| t.frame(1, key, 0, vec![0], ms(at)).is_some();
+
+        assert!(offer(&mut t, true, 0) && offer(&mut t, false, 16));
+        t.set_paused(true, ms(20));
+        assert!(!offer(&mut t, true, 32) && !offer(&mut t, false, 48));
+        assert!(t.catch_up(ms(5000), patience).is_empty(), "nothing leaves while paused");
+
+        // A moving picture: wait for the keyframe.
+        t.set_paused(false, ms(5000));
+        assert!(!offer(&mut t, false, 5010));
+        assert!(t.catch_up(ms(5100), patience).is_empty());
+        assert!(offer(&mut t, true, 5200) && offer(&mut t, false, 5216));
+        assert!(t.catch_up(ms(9000), patience).is_empty(), "already going: nothing is repeated");
+
+        // A still picture: the group since the last keyframe, then on from there.
+        t.set_paused(true, ms(9000));
+        assert!(!offer(&mut t, false, 9016));
+        t.set_paused(false, ms(9100));
+        assert_eq!(seqs(&t.catch_up(ms(9600), patience)), [5, 6, 7]);
+        assert!(offer(&mut t, false, 9700));
+
+        // A picture that keeps changing without ever bringing a keyframe: the same, after a while.
+        t.set_paused(true, ms(10_000));
+        t.set_paused(false, ms(10_000));
+        for at in (10_100..13_000).step_by(100) {
+            assert!(!offer(&mut t, false, at) && t.catch_up(ms(at), patience).is_empty());
+        }
+        assert!(!offer(&mut t, false, 13_000));
+        assert_eq!(seqs(&t.catch_up(ms(13_000), patience)), (5..39).collect::<Vec<_>>());
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -1795,18 +1834,84 @@ mod app {
         Ok(Endpoint::client(cfg)?.connect(url).await?)
     }
 
+    /// A layer coming out of a pause on a picture that stopped changing sends what it has.
+    const STILL: Duration = Duration::from_millis(500);
+
     /// Per-layer uplink: same idea as the relay, if the streamer's own upload
     /// cannot keep up, stale frames of that layer are reset and it restarts at a keyframe.
+    /// While the relay has it paused nothing is sent.
     struct LayerTx {
         inflight: VecDeque<(Instant, JoinHandle<()>)>,
         gen_tx: watch::Sender<u64>,
         need_key: bool,
         seq: u32,
+        paused: bool,
+        /// Frames since the latest keyframe, as sent on the wire; kept while paused too.
+        group: Vec<Bytes>,
+        /// When the pause ended, until the layer is going again.
+        resumed: Option<Instant>,
+        last_frame: Instant,
     }
 
     impl LayerTx {
         fn new() -> Self {
-            LayerTx { inflight: VecDeque::new(), gen_tx: watch::channel(0).0, need_key: true, seq: 0 }
+            LayerTx {
+                inflight: VecDeque::new(),
+                gen_tx: watch::channel(0).0,
+                need_key: true,
+                seq: 0,
+                paused: false,
+                group: Vec::new(),
+                resumed: None,
+                last_frame: Instant::now(),
+            }
+        }
+
+        /// Takes a frame from the encoder; returns it if it is to be sent now.
+        fn frame(&mut self, layer: u8, key: bool, ts_us: u64, data: Vec<u8>, now: Instant) -> Option<Bytes> {
+            let seq = self.seq;
+            self.seq = self.seq.wrapping_add(1);
+            let mut buf = Vec::with_capacity(16 + data.len());
+            Header { kind: KIND_VIDEO, layer, key, seq, ts_us }.write(&mut buf);
+            buf.extend_from_slice(&data);
+            let buf = Bytes::from(buf);
+            self.last_frame = now;
+            // An incomplete group is useless: none until a keyframe, none past the relay's limit.
+            if key || self.group.len() >= 900 {
+                self.group.clear();
+            }
+            if key || !self.group.is_empty() {
+                self.group.push(buf.clone());
+            }
+            if self.paused || (self.need_key && !key) {
+                return None;
+            }
+            self.need_key = false;
+            self.resumed = None;
+            Some(buf)
+        }
+
+        fn set_paused(&mut self, paused: bool, now: Instant) {
+            if paused == self.paused {
+                return;
+            }
+            self.paused = paused;
+            self.need_key = true;
+            self.resumed = (!paused).then_some(now);
+        }
+
+        /// After a pause the layer restarts at the next keyframe. A picture that stands still, or
+        /// changes rarely, may not bring one for a long time: then the current group goes out.
+        fn catch_up(&mut self, now: Instant, patience: Duration) -> Vec<Bytes> {
+            let due = self.resumed.is_some_and(|since| {
+                now.duration_since(self.last_frame) >= STILL || now.duration_since(since) >= patience
+            });
+            if !due || self.group.is_empty() {
+                return Vec::new();
+            }
+            self.resumed = None;
+            self.need_key = false;
+            self.group.clone()
         }
 
         fn send(&mut self, conn: &Connection, layer: u8, key: bool, ts_us: u64, data: Vec<u8>) {
@@ -1819,15 +1924,13 @@ mod app {
                 self.inflight.clear();
                 self.need_key = true;
             }
-            let seq = self.seq;
-            self.seq = self.seq.wrapping_add(1);
-            if self.need_key && !key {
-                return;
+            if let Some(buf) = self.frame(layer, key, ts_us, data, Instant::now()) {
+                self.put(conn, layer, buf);
             }
-            self.need_key = false;
-            let mut buf = Vec::with_capacity(16 + data.len());
-            Header { kind: KIND_VIDEO, layer, key, seq, ts_us }.write(&mut buf);
-            buf.extend_from_slice(&data);
+        }
+
+        /// Sends one frame on a stream of its own.
+        fn put(&mut self, conn: &Connection, layer: u8, buf: Bytes) {
             let conn = conn.clone();
             let mut gen_rx = self.gen_tx.subscribe();
             let gen_now = *gen_rx.borrow();
@@ -1852,6 +1955,19 @@ mod app {
         }
     }
 
+    /// The relay's next message; `None` once the stream is over or makes no sense.
+    async fn read_upload(s: &mut RecvStream) -> Option<Upload> {
+        let mut len = [0u8; 4];
+        s.read_exact(&mut len).await.ok()?;
+        let len = u32::from_be_bytes(len) as usize;
+        if len > 64 << 10 {
+            return None;
+        }
+        let mut body = vec![0; len];
+        s.read_exact(&mut body).await.ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
     async fn network(a: &Args, hello: PubHello, mut rx: mpsc::Receiver<Msg>) -> Result<()> {
         loop {
             let conn = match connect(a).await {
@@ -1869,8 +1985,18 @@ mod app {
             let access = if hello.password.is_some() { "passcode" } else { "open" };
             eprintln!("connected, room '{}' ({access})", a.room);
             let r = async {
-                let (mut ctl, _) = conn.open_bi().await?.await?;
+                let (mut ctl, mut from_relay) = conn.open_bi().await?.await?;
                 ctl.write_all(&frame_json(&hello)).await?;
+                // Read on a task of its own: a read abandoned half way would lose its place.
+                // An older relay says nothing, and every layer keeps being sent.
+                let (upload_tx, mut upload) = watch::channel(Vec::new());
+                tokio::spawn(async move {
+                    while let Some(u) = read_upload(&mut from_relay).await {
+                        upload_tx.send_replace(u.layers);
+                    }
+                });
+                let patience = Duration::from_secs(u64::from(a.gop_sec) + 1);
+                let mut tick = tokio::time::interval(Duration::from_millis(100));
                 while rx.try_recv().is_ok() {} // drop what piled up while offline
                 let mut tx: Vec<LayerTx> = hello.init.layers.iter().map(|_| LayerTx::new()).collect();
                 loop {
@@ -1884,6 +2010,25 @@ mod app {
                             Some(Msg::Audio(d)) => { let _ = conn.send_datagram(d); }
                             None => bail!("capture stopped"),
                         },
+                        Ok(()) = upload.changed() => {
+                            let wanted = upload.borrow_and_update().clone();
+                            let now = Instant::now();
+                            for (i, t) in tx.iter_mut().enumerate() {
+                                t.set_paused(!wanted.get(i).copied().unwrap_or(true), now);
+                            }
+                            let sizes: Vec<String> = hello.init.layers.iter().zip(&tx)
+                                .filter(|(_, t)| !t.paused)
+                                .map(|(l, _)| format!("{}p", l.height))
+                                .collect();
+                            eprintln!("uploading: {}", sizes.join(", "));
+                        }
+                        _ = tick.tick() => {
+                            for (i, t) in tx.iter_mut().enumerate() {
+                                for frame in t.catch_up(Instant::now(), patience) {
+                                    t.put(&conn, i as u8, frame);
+                                }
+                            }
+                        }
                         e = conn.closed() => bail!("connection closed: {e}"),
                     }
                 }
