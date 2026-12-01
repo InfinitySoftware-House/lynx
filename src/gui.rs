@@ -477,6 +477,24 @@ fn connected<'a>(log: impl DoubleEndedIterator<Item = &'a String>) -> bool {
         .unwrap_or(false)
 }
 
+/// The qualities being sent now: every layer the streamer announced, or those of them the relay
+/// still wants.
+// shortcut: read from the messages, of which the last 500 are kept; keep the layers apart if a
+// long broadcast loses its badges.
+fn uploading(log: &VecDeque<String>) -> Vec<String> {
+    let since_connected = log.iter().rev().take_while(|l| !l.starts_with("connected, room"));
+    let wanted = { since_connected }.find_map(|l| l.strip_prefix("uploading: "));
+    log.iter()
+        .filter_map(|l| {
+            let mut words = l.strip_prefix("layer ")?.split(' ');
+            let height = words.next()?.split_once('x')?.1;
+            let fps = words.next()?;
+            let sent = wanted.is_none_or(|w| w.split(", ").any(|p| p.strip_suffix('p') == Some(height)));
+            (words.next() == Some("fps") && sent).then(|| format!("{height}p {fps} FPS"))
+        })
+        .collect()
+}
+
 /// Percent-encodes a value for a query string.
 fn url_encode(s: &str) -> String {
     s.bytes().fold(String::new(), |mut out, b| {
@@ -543,6 +561,8 @@ struct App {
     /// The preview fills the whole screen.
     fullscreen: bool,
     show_log: bool,
+    /// Something went wrong since the messages were last opened: their icon turns red.
+    alert: bool,
     /// When the streamer was started, for the time on air.
     started: Option<Instant>,
     /// When the link was last copied, to show it for a moment.
@@ -557,6 +577,7 @@ impl App {
             push(&self.log, format!("impostazioni non salvate: {e:#}"));
         }
         self.stop_idle();
+        self.alert = false;
         let command = self.s.command(&std::env::current_exe()?);
         self.log.lock().unwrap().clear();
         let child = self.spawn(command, self.s.show_preview, self.log.clone(), ctx)?;
@@ -838,7 +859,7 @@ impl App {
             Ok(message) => push(&self.log, message),
             Err(e) => {
                 push(&self.log, format!("{}: {e:#}", path.display()));
-                self.show_log = true;
+                self.alert = true;
             }
         }
     }
@@ -897,13 +918,22 @@ impl App {
             ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, LINE), StrokeKind::Inside);
         }
         if live {
-            let on_air = connected(self.log.lock().unwrap().iter());
+            let log = self.log.lock().unwrap();
+            let on_air = connected(log.iter());
+            let sending = if on_air { uploading(&log) } else { Vec::new() };
+            drop(log);
             let (color, label) = if on_air { (LIVE, "IN DIRETTA") } else { (TEXT, "CONNESSIONE…") };
+            // The state, then one badge for each quality being sent.
+            let qualities = sending.into_iter().map(|q| (BG, TEXT, q));
             let p = ui.painter();
-            let galley = p.layout_no_wrap(label.into(), semibold(13.0), BG);
-            let badge = Rect::from_min_size(rect.min + vec2(14.0, 14.0), galley.size() + vec2(24.0, 10.0));
-            p.rect_filled(badge, 6, color);
-            p.galley(pos2(badge.min.x + 12.0, badge.min.y + 5.0), galley, BG);
+            let mut at = rect.min + vec2(14.0, 14.0);
+            for (fill, ink, label) in std::iter::once((color, BG, label.to_string())).chain(qualities) {
+                let galley = p.layout_no_wrap(label, semibold(13.0), ink);
+                let badge = Rect::from_min_size(at, galley.size() + vec2(24.0, 10.0));
+                p.rect_filled(badge, 6, fill);
+                p.galley(badge.min + vec2(12.0, 5.0), galley, ink);
+                at.x = badge.max.x + 6.0;
+            }
         }
         if toggle {
             self.set_fullscreen(ui.ctx(), !self.fullscreen);
@@ -1075,13 +1105,11 @@ impl App {
         }
     }
 
-    /// The streamer's messages: the last one, or all of them.
+    /// The streamer's messages, hidden until asked for with their icon.
     fn messages(&mut self, ui: &mut egui::Ui) {
         let log = self.log.lock().unwrap();
-        let Some(last) = log.back() else { return };
-        let toggle = if self.show_log { "Nascondi messaggi" } else { "Mostra messaggi" };
-        if ui.add(egui::Button::new(RichText::new(toggle).small().color(DIM)).frame(false)).clicked() {
-            self.show_log = !self.show_log;
+        if log.is_empty() {
+            return;
         }
         if self.show_log {
             egui::Frame::new().fill(SURFACE).corner_radius(10).inner_margin(10).show(ui, |ui| {
@@ -1092,8 +1120,23 @@ impl App {
                     }
                 });
             });
-        } else {
-            ui.add(egui::Label::new(RichText::new(last).small().color(DIM)).truncate());
+        }
+        let name = if self.show_log { "Nascondi messaggi" } else { "Mostra messaggi" };
+        let color = if self.alert { ERROR } else { DIM };
+        let button = ui.add_sized([38.0, 34.0], egui::Button::new("").selected(self.show_log).corner_radius(10));
+        // A speech bubble, drawn: an emoji would not take the colour.
+        let (bubble, line) = (Rect::from_center_size(button.rect.center() - vec2(0.0, 2.0), vec2(18.0, 13.0)), Stroke::new(1.5, color));
+        let p = ui.painter();
+        p.rect_stroke(bubble, 4, line, StrokeKind::Middle);
+        let left = bubble.min.x + 4.0;
+        p.line(vec![pos2(left, bubble.max.y), pos2(left, bubble.max.y + 4.0), pos2(left + 5.0, bubble.max.y)], line);
+        for dy in [-2.5, 2.5] {
+            p.hline(left..=bubble.max.x - 4.0, bubble.center().y + dy, line);
+        }
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        if button.on_hover_text(name).clicked() {
+            self.show_log = !self.show_log;
+            self.alert = false;
         }
     }
 
@@ -1121,7 +1164,7 @@ impl App {
                 && let Err(e) = self.start(ui.ctx())
             {
                 push(&self.log, format!("{e:#}"));
-                self.show_log = true;
+                self.alert = true;
             }
         }
     }
@@ -1353,7 +1396,7 @@ impl eframe::App for App {
         if let Some(c) = &mut self.child {
             if let Ok(Some(status)) = c.try_wait() {
                 push(&self.log, format!("streamer fermato ({status})"));
-                self.show_log |= !status.success(); // a failure explains itself there
+                self.alert |= !status.success(); // a failure explains itself there
                 self.child = None;
                 self.started = None;
                 self.preview = None;
@@ -1554,6 +1597,7 @@ fn window() -> Result<()> {
         idle: None,
         fullscreen: false,
         show_log: false,
+        alert: false,
         started: None,
         copied: None,
         share_password: false,
@@ -1761,6 +1805,18 @@ mod tests {
         assert!(!on(&["connected, room 'a' (open)", "connection closed: x; reconnecting"]));
         assert!(!on(&["connect failed: x; retrying in 2 s"]));
         assert!(on(&["connect failed: x; retrying in 2 s", "connected, room 'a' (open)"]));
+    }
+
+    #[test]
+    fn badges_show_the_qualities_being_sent() {
+        let sent = |lines: &[&str]| uploading(&lines.iter().map(|l| l.to_string()).collect());
+        let start = ["layer 1920x1080 60 fps @ 10000 kbps (av01)", "layer 854x480 30 fps @ 1500 kbps (av01)", "connected, room 'a' (open)"];
+        let after = |more: &[&str]| sent(&[&start[..], more].concat());
+        assert_eq!(after(&[]), ["1080p 60 FPS", "480p 30 FPS"]);
+        assert_eq!(after(&["uploading: 480p", "layer 0 reader stopped: x"]), ["480p 30 FPS"]);
+        assert_eq!(after(&["uploading: 480p", "uploading: 1080p, 480p"]).len(), 2);
+        assert_eq!(after(&["uploading: 480p", "connected, room 'a' (open)"]).len(), 2, "a new connection sends all");
+        assert!(sent(&[]).is_empty());
     }
 
     #[test]
