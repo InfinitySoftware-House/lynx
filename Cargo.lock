@@ -2378,6 +2378,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
  "wasapi",
  "windows-sys 0.61.2",

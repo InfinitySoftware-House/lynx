@@ -211,6 +211,36 @@ Streamer upload is roughly the sum of the layers being watched plus the smallest
 of all of them, so on a slow line keep two, for example `--layers "source:5000,480:1200"`. Server
 bandwidth is roughly the bitrate of the watched layer × number of viewers.
 
+### How many viewers
+
+The relay is an SFU: it sends each frame once per viewer, so the limit is almost always **outgoing
+bandwidth**: the bitrate of the layer each viewer watches × the number of viewers. On a 1 Gbps link
+that is about 250 viewers at 4 Mbps, or 500 at 2 Mbps — the page already steps down the layer of
+anyone who cannot keep up. The CPU encrypts every packet of every connection; four cores are
+comfortable in the hundreds of viewers, and RAM is a few MB per viewer (frames in flight).
+
+Before blaming the relay, look at what is saturated:
+
+```sh
+top -p "$(pgrep lynx-server)"      # CPU
+iftop -i eth0                      # network egress
+```
+
+If the link is at its maximum, viewers are already stepping down: that is bandwidth, not the relay.
+
+A few server-side settings help:
+
+- **UDP buffers.** Linux gives a socket ~200 KB, a few milliseconds of traffic: the relay asks for
+  8 MB receive and 4 MB send, but the kernel only grants them if the limits allow it:
+  ```sh
+  printf 'net.core.rmem_max=16777216\nnet.core.wmem_max=16777216\n' > /etc/sysctl.d/99-lynx.conf
+  sysctl --system
+  ```
+- **Docker**: `--network host` (already in the examples). Behind NAT every viewer costs a conntrack
+  entry and loses some performance.
+- **One relay per port.** Two processes on the same port cannot listen together.
+- **nginx in front only handles TCP** (if you use it): video goes straight to the relay over UDP.
+
 ## Known limits
 
 - Streaming needs Windows and an NVIDIA or AMD GPU, or an Apple Silicon Mac (whole screen only,

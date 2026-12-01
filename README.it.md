@@ -274,6 +274,36 @@ regola, altrimenti copre quella incorporata.
 
 Banda del server: circa (somma dei bitrate dei layer guardati) × numero di viewer.
 
+### Quanti spettatori regge
+
+Il relay è un SFU: manda ogni fotogramma una volta per spettatore, quindi il limite è quasi sempre
+la **banda in uscita**, cioè (bitrate del layer che ognuno guarda) × (numero di spettatori). Con
+1 Gbps sono circa 250 spettatori a 4 Mbps, o 500 a 2 Mbps: la pagina abbassa da sola il layer di
+chi non regge. Il processore cifra ogni pacchetto di ogni connessione; quattro core stanno comodi
+nelle centinaia di spettatori, e la RAM è qualche MB per spettatore (i fotogrammi in volo).
+
+Prima di dare la colpa al relay, guarda dove si satura:
+
+```sh
+top -p "$(pgrep lynx-server)"      # CPU
+iftop -i eth0                      # uscita di rete
+```
+
+Se la rete è al massimo, gli spettatori stanno già scendendo di layer: è la banda, non il relay.
+
+Alcune regolazioni lato server aiutano:
+
+- **Buffer UDP.** Linux dà a un socket ~200 KB, pochi millisecondi di traffico: il relay ne chiede
+  8 MB in ricezione e 4 MB in trasmissione, ma il kernel li concede solo se i limiti lo permettono:
+  ```sh
+  printf 'net.core.rmem_max=16777216\nnet.core.wmem_max=16777216\n' > /etc/sysctl.d/99-lynx.conf
+  sysctl --system
+  ```
+- **Docker**: `--network host` (già negli esempi). Con la NAT ogni spettatore costa una voce di
+  conntrack e si perde un po' di prestazioni.
+- **Un solo relay per porta.** Due processi sulla stessa porta non possono ascoltare insieme.
+- **nginx davanti serve solo al TCP** (se lo usi): il video va dritto al relay in UDP.
+
 ## Lynx Studio (Windows, GPU NVIDIA o AMD)
 
 ### Exe autonomo

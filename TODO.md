@@ -53,6 +53,9 @@ Misurare prima di cambiare, soprattutto il buffer.
 - [ ] **M** Audio: recuperare più di un pacchetto perso, gestire meglio i pacchetti arrivati a
       raffica e la deriva tra gli orologi dei due PC; mostrare contatori nelle statistiche.
       (pagina, streamer)
+- [ ] **M** Canale per layer nel relay: oggi ogni spettatore riceve e scarta i fotogrammi degli
+      altri layer (con tre o quattro layer è la maggior parte del lavoro per spettatore). Farlo
+      solo se la misura mostra il relay stretto dalla CPU. (relay)
 - [ ] **G** Relay che inoltra i fotogrammi a pezzi invece di aspettarli interi. (relay)
 
 ## Funzionalità

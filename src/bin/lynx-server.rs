@@ -25,7 +25,10 @@ use bytes::Bytes;
 use clap::Parser;
 use lynx::{HEADER_LEN, Header, KIND_AUDIO, KIND_VIDEO, MAX_FRAME, Note, PubHello, StreamInit, Upload, frame_json};
 use tokio::{
-    sync::{broadcast, watch},
+    sync::{
+        broadcast::{self, error::TryRecvError},
+        mpsc, watch,
+    },
     task::JoinHandle,
 };
 use wtransport::{
@@ -264,7 +267,7 @@ async fn main() -> Result<()> {
     .await?;
 
     let mut config = ServerConfig::builder()
-        .with_bind_default(args.port)
+        .with_bind_socket(bind_udp(args.port)?)
         .with_identity(identity)
         .build();
     config.quic_config_mut().transport_config(Arc::new(transport()));
@@ -326,7 +329,37 @@ fn transport() -> quinn::TransportConfig {
     t.keep_alive_interval(Some(Duration::from_secs(2)));
     t.max_idle_timeout(Some(Duration::from_secs(15).try_into().unwrap()));
     t.datagram_receive_buffer_size(Some(1 << 20));
+    // Data written for a viewer that quinn may hold until it is acknowledged. The default is
+    // 10 MiB per connection: with hundreds of viewers that is gigabytes for frames this relay
+    // drops after a few hundred milliseconds anyway (see `Fwd::congested`). 4 MiB still takes
+    // a 4K keyframe, and caps what a stalled viewer can pin.
+    t.send_window(4 << 20);
     t
+}
+
+/// The relay's UDP socket, with buffers sized for a crowd: the OS default (a few hundred KB) is
+/// a few milliseconds of traffic, and every packet dropped there is a retransmission for a
+/// viewer. Best effort: the kernel clamps these to net.core.rmem_max/wmem_max (see the README).
+fn bind_udp(port: u16) -> Result<std::net::UdpSocket> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    fn buffers(s: &Socket) {
+        let _ = s.set_recv_buffer_size(8 << 20);
+        let _ = s.set_send_buffer_size(4 << 20);
+    }
+    // Dual stack where the OS has IPv6, like the default binding used to be.
+    if let Ok(s) = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))
+        && s.set_only_v6(false).is_ok()
+    {
+        buffers(&s);
+        s.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+        return Ok(s.into());
+    }
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    buffers(&s);
+    s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
+    Ok(s.into())
 }
 
 fn valid_room(r: &str) -> bool {
@@ -518,6 +551,17 @@ async fn deny(conn: Connection, mut ctl: SendStream) -> Result<()> {
     Ok(())
 }
 
+/// A control-plane change the forwarding loop has to act on. Rare (a layer change, the streamer
+/// restarting); frames never travel through here.
+enum Signal {
+    /// The passcode no longer works: the control task answers and closes the connection.
+    Revoked,
+    /// New stream information from the streamer, or it went away.
+    Init(Option<StreamInit>),
+    /// The viewer asked for a layer, or to go back to automatic.
+    Pref(Option<u8>),
+}
+
 async fn viewer(conn: Connection, room: Arc<Room>) -> Result<()> {
     // Subscribed before authentication so `gc` counts this viewer.
     let mut rx = room.tx.subscribe();
@@ -540,75 +584,136 @@ async fn viewer(conn: Connection, room: Arc<Room>) -> Result<()> {
     }
 
     rx = rx.resubscribe(); // skip what queued up during authentication (one receiver = one viewer)
-    let mut access_rx = room.access.subscribe();
     let mut init_rx = room.init.subscribe();
+    // Cloned before the first read, so an announcement landing in between is not lost.
+    let mut changes_rx = init_rx.clone();
     let (pref_tx, mut pref_rx) = watch::channel::<Option<u8>>(None);
     let id = room.viewers.fetch_add(1, Ordering::Relaxed);
-    let mut note_rx = room.notes.subscribe();
-    let from = room.clone();
-    tokio::spawn(async move {
-        let mut bucket = Bucket::new();
-        while let Ok(m) = read_json::<serde_json::Value>(&mut ctl_recv).await {
-            if let Some(n) = m.get("note") {
-                let allowed = from.init.borrow().as_ref().is_some_and(|i| i.annotations);
-                if let Ok(n) = serde_json::from_value::<Note>(n.clone())
-                    && notes
-                    && allowed
-                    && n.valid()
-                    && bucket.take()
-                {
-                    let _ = from.notes.send((id, n));
+
+    // Reads what the viewer sends: its strokes (passed on to the others) and the layer it asks
+    // for. It never writes, so it cannot stall on the viewer.
+    {
+        let from = room.clone();
+        tokio::spawn(async move {
+            let mut bucket = Bucket::new();
+            while let Ok(m) = read_json::<serde_json::Value>(&mut ctl_recv).await {
+                if let Some(n) = m.get("note") {
+                    let allowed = from.init.borrow().as_ref().is_some_and(|i| i.annotations);
+                    if let Ok(n) = serde_json::from_value::<Note>(n.clone())
+                        && notes
+                        && allowed
+                        && n.valid()
+                        && bucket.take()
+                    {
+                        let _ = from.notes.send((id, n));
+                    }
+                } else if let Ok(p) = serde_json::from_value::<Pref>(m) {
+                    pref_tx.send_replace(p.layer);
                 }
-            } else if let Ok(p) = serde_json::from_value::<Pref>(m) {
-                pref_tx.send_replace(p.layer);
             }
-        }
-    });
+        });
+    }
 
     let mut fwd = Fwd::new(conn.clone(), room.clone(), password.clone());
     fwd.manual = layer;
     let init = init_rx.borrow_and_update().clone();
-    fwd.reset(init.as_ref());
+    // The page waits for this before it reads any frame, so it is told before the loop starts.
     ctl_send.write_all(&frame_json(&init)).await?;
+    fwd.reset(init.as_ref());
 
+    // Everything that writes to the viewer, or waits on a room-wide channel, lives in this task:
+    // the frame loop below must never stand still behind a slow reader or a stroke.
+    let (sig_tx, mut sig_rx) = mpsc::channel::<Signal>(8);
+    {
+        let room = room.clone();
+        let conn = conn.clone();
+        let password = password.clone();
+        let mut access_rx = room.access.subscribe();
+        let mut note_rx = room.notes.subscribe();
+        tokio::spawn(async move {
+            let revoked = loop {
+                tokio::select! {
+                    // The passcode changed under this viewer.
+                    _ = async { let _ = access_rx.wait_for(|a| !a.allows(&password)).await; } => break true,
+                    Ok(()) = changes_rx.changed() => {
+                        let init = changes_rx.borrow_and_update().clone();
+                        if ctl_send.write_all(&frame_json(&init)).await.is_err()
+                            || sig_tx.send(Signal::Init(init)).await.is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Ok(()) = pref_rx.changed() => {
+                        let layer = *pref_rx.borrow_and_update();
+                        if sig_tx.send(Signal::Pref(layer)).await.is_err() {
+                            return;
+                        }
+                    }
+                    n = note_rx.recv() => match n {
+                        // Only while the streamer allows it: switched off, strokes still in flight are dropped.
+                        Ok((by, n)) if notes && by != id
+                            && changes_rx.borrow().as_ref().is_some_and(|i| i.annotations) => {
+                            let msg = serde_json::json!({ "note": { "by": by, "s": n.s, "t": n.t, "c": n.c, "p": n.p } });
+                            if ctl_send.write_all(&frame_json(&msg)).await.is_err() {
+                                return;
+                            }
+                        }
+                        _ => {}
+                    },
+                    _ = conn.closed() => return,
+                }
+            };
+            if revoked {
+                let _ = sig_tx.send(Signal::Revoked).await;
+                let _ = deny(conn, ctl_send).await;
+            }
+        });
+    }
+
+    // Only three futures per packet now, and the closed one is made once instead of per packet:
+    // every select re-entry used to register five watch/connection waiters per frame per viewer.
+    let closed = conn.closed();
+    tokio::pin!(closed);
     let mut revoked = false;
     loop {
         fwd.declare();
         tokio::select! {
-            // The passcode changed under this viewer.
-            _ = async { let _ = access_rx.wait_for(|a| !a.allows(&password)).await; } => {
-                revoked = true;
-                break;
-            }
-            Ok(()) = init_rx.changed() => {
-                let init = init_rx.borrow_and_update().clone();
-                fwd.reset(init.as_ref());
-                ctl_send.write_all(&frame_json(&init)).await?;
-            }
-            Ok(()) = pref_rx.changed() => {
-                fwd.manual = *pref_rx.borrow_and_update();
-                fwd.apply_manual();
-                fwd.jump();
-            }
-            n = note_rx.recv() => match n {
-                // Only while the streamer allows it: switched off, strokes still in flight are dropped.
-                Ok((by, n)) if notes && by != id && room.init.borrow().as_ref().is_some_and(|i| i.annotations) => {
-                    let msg = serde_json::json!({ "note": { "by": by, "s": n.s, "t": n.t, "c": n.c, "p": n.p } });
-                    ctl_send.write_all(&frame_json(&msg)).await?;
-                }
-                _ => {}
-            },
             p = rx.recv() => match p {
-                Ok(p) => fwd.on_packet(p),
+                Ok(p) => {
+                    fwd.on_packet(p);
+                    // Frames of the layers that land together leave in the same batch: draining
+                    // them is cheaper than a wake-up and a select re-entry each.
+                    for _ in 0..64 {
+                        match rx.try_recv() {
+                            Ok(p) => fwd.on_packet(p),
+                            Err(TryRecvError::Lagged(_)) => fwd.congestion(),
+                            Err(_) => break,
+                        }
+                    }
+                }
                 Err(broadcast::error::RecvError::Lagged(_)) => fwd.congestion(),
                 Err(broadcast::error::RecvError::Closed) => break,
             },
-            _ = conn.closed() => break,
+            s = sig_rx.recv() => match s {
+                Some(Signal::Init(init)) => fwd.reset(init.as_ref()),
+                Some(Signal::Pref(layer)) => {
+                    fwd.manual = layer;
+                    fwd.apply_manual();
+                    fwd.jump();
+                }
+                Some(Signal::Revoked) => {
+                    revoked = true;
+                    break;
+                }
+                None => break,
+            },
+            _ = &mut closed => break,
         }
     }
     fwd.cancel_inflight();
-    if revoked {
-        return deny(conn, ctl_send).await;
+    if !revoked {
+        // Ends the control task too: it is waiting on this.
+        conn.close(VarInt::from_u32(0), b"");
     }
     Ok(())
 }
@@ -847,7 +952,7 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let identity = Identity::self_signed(["127.0.0.1"]).unwrap();
         let hash = identity.certificate_chain().as_slice()[0].hash();
-        let mut config = ServerConfig::builder().with_bind_default(0).with_identity(identity).build();
+        let mut config = ServerConfig::builder().with_bind_socket(bind_udp(0).unwrap()).with_identity(identity).build();
         config.quic_config_mut().transport_config(Arc::new(transport()));
         let endpoint = Endpoint::server(config).unwrap();
         let port = endpoint.local_addr().unwrap().port();
@@ -1042,6 +1147,19 @@ mod tests {
         assert!(!m.annotations);
         a_send.write_all(&frame_json(&stroke)).await.unwrap();
         assert!(note_from(&mut b_recv).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_passcode_answers_and_hangs_up_the_viewers_that_do_not_know_it() {
+        let (st, port, hash) = relay();
+        let (_cam, _ctl, _from_relay) = publish(&st, port, &hash, &[480], false).await;
+        let (viewer, _send, mut recv) = join(port, &hash, serde_json::json!({ "password": "" })).await;
+
+        // The streamer sets a passcode: the viewer that joined on the open room is told.
+        st.room("r").access.send_replace(Access { password: Some("s3cret".into()), listed: false });
+        let denied: serde_json::Value = tokio::time::timeout(WAIT, read_json(&mut recv)).await.unwrap().unwrap();
+        assert_eq!(denied["denied"], true);
+        tokio::time::timeout(WAIT, viewer.closed()).await.expect("the relay hangs up on it");
     }
 
     #[test]
