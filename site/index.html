@@ -113,12 +113,13 @@
   footer .wrap { display:flex; flex-wrap:wrap; gap:12px 28px; justify-content:space-between; }
   footer a { text-decoration:none; } footer a:hover { color:var(--ink); text-decoration:underline; }
 
-  .rv { opacity:0; transform:translateY(28px); transition:opacity .9s var(--ease), transform .9s var(--ease); transition-delay:var(--d, 0s); }
-  .rv.in { opacity:1; transform:none; }
-  .no-js .rv { opacity:1; transform:none; } .no-js .hl::after { transform:none; animation:none; } .no-js .win { transform:none; }
+  .rv { opacity:0; filter:blur(12px); transform:translateY(28px); transition:opacity .9s var(--ease), transform .9s var(--ease), filter .9s var(--ease); transition-delay:var(--d, 0s); }
+  .rv.in { opacity:1; filter:none; transform:none; }
+  .stage.rv, .shot2.rv { filter:none; }
+  .no-js .rv { opacity:1; filter:none; transform:none; } .no-js .hl::after { transform:none; animation:none; } .no-js .win { transform:none; }
   @media (max-width:900px) { .hero .top { grid-template-columns:1fr; gap:28px; } .bento { grid-template-columns:1fr 1fr; } .tile, .tile.wide { grid-column:span 1; min-height:0; } .steps li { grid-template-columns:70px 1fr; } .steps li > span:last-child { grid-column:2; } .steps .k { font-size:40px; } .dl { grid-template-columns:1fr; } section { padding:80px 0; } }
   @media (max-width:560px) { .bento { grid-template-columns:1fr; } nav a:not(.btn) { display:none; } .hero { padding-top:112px; } .stage { border-radius:22px 22px 0 0; } }
-  @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } .rv, .win { opacity:1; transform:none; } .hl::after { transform:none; } html { scroll-behavior:auto; } }
+  @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } .rv, .win { opacity:1; filter:none; transform:none; } .hl::after { transform:none; } html { scroll-behavior:auto; } }
 </style>
 <script>try{var t=localStorage.getItem('theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t}catch(e){}</script>
 </head>
