@@ -134,17 +134,9 @@
   .b3 .lv { left:0; right:0; height:2px; bottom:0; background:currentColor; opacity:.25; animation:b3lv 6s var(--ease) infinite; }
   @keyframes b3lv { 0%,100% { transform:translateY(0); } 30%,50% { transform:translateY(-110px); } 70% { transform:translateY(-50px); } }
 
-  /* 04 Nitido: before/after slider that sweeps over a blurry word and sharpens it */
-  .b4 .cmp { position:absolute; right:22px; top:16px; width:210px; height:74px; border:1.5px solid #ffffff2e; border-radius:14px; overflow:hidden; background:#ffffff08; }
-  .b4 .t { position:absolute; inset:0; display:grid; place-items:center; font:800 56px/1 var(--mono); letter-spacing:-.08em; color:var(--amber); }
-  .b4 .lo { filter:blur(5px); opacity:.6; transform:scale(1.02); }
-  .b4 .hi { clip-path:inset(0 100% 0 0); animation:b4clip 5s cubic-bezier(.6,0,.3,1) infinite; text-shadow:0 0 22px #f0a63a66; }
-  .b4 .bar { top:0; bottom:0; left:0; width:2px; margin-left:-1px; background:#fff; opacity:.85; box-shadow:0 0 14px #f0a63a; animation:b4bar 5s cubic-bezier(.6,0,.3,1) infinite; }
-  .b4 .bar b { top:50%; left:50%; width:22px; height:22px; margin:-11px; border-radius:50%; background:var(--amber); box-shadow:0 0 0 4px #f0a63a44; }
-  .b4 em { position:absolute; bottom:6px; left:10px; font:600 9px/1 var(--mono); letter-spacing:.1em; color:#f4f0e8; opacity:.55; font-style:normal; }
-  .b4 em.r { left:auto; right:10px; color:var(--amber); opacity:.9; }
-  @keyframes b4clip { 0%,8% { clip-path:inset(0 100% 0 0); } 50%,58% { clip-path:inset(0 0 0 0); } 100% { clip-path:inset(0 100% 0 0); } }
-  @keyframes b4bar { 0%,8% { left:0; } 50%,58% { left:100%; } 100% { left:0; } }
+  /* 04 Nitido: one big "Aa" that slowly comes into focus and softens again */
+  .b4 .aa { right:3%; top:-8%; font:800 150px/1 var(--mono); letter-spacing:-.08em; color:var(--amber); opacity:.3; filter:blur(12px); animation:b4 6s ease-in-out infinite; }
+  @keyframes b4 { 0%,100% { filter:blur(12px); opacity:.22; } 45%,60% { filter:blur(0); opacity:.36; } }
 
   /* 05 audio mixer: full-width equaliser */
   .b5 { display:flex; align-items:flex-end; gap:12px; padding:0 18px; }
@@ -261,7 +253,7 @@
         <div class="tile amber rv"><div class="bg b1" aria-hidden="true"><i class="sel"></i></div><span class="n mono">01</span><h3>Cattura facile</h3><p>Uno schermo intero o una singola finestra. Su Windows anche schede di acquisizione e webcam.</p></div>
         <div class="tile rv" style="--d:.08s"><div class="bg b2" aria-hidden="true"><svg viewBox="0 0 360 220" preserveAspectRatio="xMaxYMid slice"><path d="M30 110 C110 110 180 40 340 40"/><path d="M30 110 C110 110 220 110 340 110"/><path d="M30 110 C110 110 180 180 340 180"/><circle class="src" cx="30" cy="110" r="7"/><circle class="dst" cx="340" cy="40" r="9"/><circle class="dst" cx="340" cy="110" r="9"/><circle class="dst" cx="340" cy="180" r="9"/></svg><i class="pk a"></i><i class="pk b"></i><i class="pk c"></i><i class="pk a2"></i><i class="pk b2"></i><i class="pk c2"></i></div><span class="n mono">02</span><h3>Un solo upload</h3><p>Il relay inoltra il tuo video a tutti: ogni livello di qualità parte una volta sola, non una per spettatore.</p></div>
         <div class="tile rv" style="--d:.16s"><div class="bg b3" aria-hidden="true"><i></i><i></i><i></i><i></i><i class="lv"></i></div><span class="n mono">03</span><h3>Qualità per spettatore</h3><p>Chi ha una buona rete vede la qualità piena, chi ne ha una peggiore scende di livello da solo, senza che il ritardo cresca.</p></div>
-        <div class="tile dark wide rv"><div class="bg b4" aria-hidden="true"><div class="cmp"><span class="t lo">Aa</span><span class="t hi">Aa</span><i class="bar"><b></b></i><em>ORIGINALE</em><em class="r">NITIDO</em></div></div><span class="n mono">04</span><h3>Nitido</h3><p>Opzionale, sul dispositivo di chi guarda: quando l'immagine è mostrata più grande di come arriva, la ingrandisce con AMD FidelityFX Super Resolution 1 (FSR 1) per testi e bordi più definiti.</p></div>
+        <div class="tile dark wide rv"><div class="bg b4" aria-hidden="true"><i class="aa">Aa</i></div><span class="n mono">04</span><h3>Nitido</h3><p>Opzionale, sul dispositivo di chi guarda: quando l'immagine è mostrata più grande di come arriva, la ingrandisce con AMD FidelityFX Super Resolution 1 (FSR 1) per testi e bordi più definiti.</p></div>
         <div class="tile wide rv" style="--d:.08s"><div class="bg b5" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="n mono">05</span><h3>Mixer audio</h3><p>Audio di sistema e microfono sono tracce separate, ognuna con il suo volume. Anche chi guarda può regolarli.</p></div>
         <div class="tile rv"><div class="bg b6" aria-hidden="true"><svg viewBox="0 0 360 220" preserveAspectRatio="xMaxYMax slice"><path class="hi" d="M190 168 L340 150"/><path class="pen" d="M180 190 C220 120 240 200 270 110 S320 60 345 40"/><path class="ring" d="M300 96 C340 70 355 130 318 150 C285 168 262 120 300 96"/></svg></div><span class="n mono">06</span><h3>Annotazioni live</h3><p>Gli spettatori disegnano con penna ed evidenziatore sopra il video; i segni restano visibili per pochi secondi. Chi trasmette può disattivarle.</p></div>
         <div class="tile rv" style="--d:.08s"><div class="bg b7" aria-hidden="true"><u>GENERICO</u><u>TESTO</u><u>GAMING</u><i></i></div><span class="n mono">07</span><h3>Preset per ogni uso</h3><p>Generico, testo/codice o gaming. Con «testo/codice» Nitido parte già acceso per chi guarda.</p></div>
