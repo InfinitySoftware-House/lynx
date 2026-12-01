@@ -29,7 +29,8 @@ eframe = "0.37.0"
 
 [target."cfg(windows)".dependencies]
 liblzma = { version = "0.4.9", features = ["static"], optional = true }
-windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+wasapi = "0.28.0"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
 
 # Small streamer exe, used by package.ps1. A profile of its own: the relay keeps `release`.
 [profile.dist]

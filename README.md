@@ -177,6 +177,10 @@ for example `https://stream.example.com:443/?room=myroom`.
 **Microfono** (off by default) adds a microphone. Each has a volume from 0 to 200%, which you can
 also move while live. Wear headphones, or the microphone picks the speakers up again.
 
+**Escludi Discord dall'audio** (Windows 10 version 2004 or newer, default output only) keeps Discord out of
+the stream while you still hear it. It follows Discord being opened or closed while live, and also leaves
+out the programs Discord started. Only one Discord build is excluded if several run. macOS: not available.
+
 The window shows what you are sharing, before going live too. **Nascondi anteprima** (or the
 checkbox in **Video**) hides it; hidden before going live, it is not produced at all and saves
 some processing.
@@ -192,7 +196,7 @@ lynx-studio --server https://stream.example.com:443 --room myroom
 ```
 
 `lynx-studio --help` lists all options. For audio: `--mic`, `--mic-device`, `--audio-device`,
-`--audio-volume`, `--mic-volume`, and `--no-audio` for no system sound.
+`--audio-volume`, `--mic-volume`, `--exclude-discord` (Windows) and `--no-audio` for no system sound.
 
 ### Updating
 

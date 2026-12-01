@@ -343,7 +343,7 @@ Da terminale: `--window "parte del titolo"` (deve indicare una sola finestra).
 
 - Si trasmette solo il contenuto della finestra: ciò che le sta sopra non si vede.
 - L'audio di sistema resta quello di tutto il PC; per escluderlo togli la spunta o usa
-  `--no-audio`.
+  `--no-audio`. Per tenere fuori solo Discord, vedi **Escludi Discord dall'audio**.
 - Ridotta a icona non produce immagini: gli spettatori vedono l'ultimo frame finché la
   riapri. Se la chiudi lo streamer si ferma.
 - La dimensione trasmessa è quella all'avvio; ridimensionandola l'immagine viene adattata
@@ -370,7 +370,12 @@ Sono due tracce separate, ognuna con la sua sorgente e il suo volume (da 0 a 200
 anche durante la diretta. La pagina di chi guarda le mescola: va aggiornata insieme a Lynx
 Studio.
 
-**Audio di sistema** (acceso di default) è ciò che senti sul dispositivo predefinito. In
+**Audio di sistema** (acceso di default) è ciò che senti sul dispositivo predefinito. Con
+**Escludi Discord dall'audio** (Windows 10 versione 2004 o successivo, solo con il dispositivo
+predefinito; da terminale `--exclude-discord`) Discord non finisce nello stream ma tu lo senti
+ancora. Segue Discord anche se lo apri o lo chiudi in diretta ed esclude i programmi che avvia.
+Se sono aperte più versioni di Discord (normale, PTB, Canary) ne viene esclusa una sola. Su Mac
+non è disponibile. In
 **Sorgente** puoi scegliere:
 
 - **Uscita**: tutto ciò che viene riprodotto su quel dispositivo (cuffie, casse, cavo
