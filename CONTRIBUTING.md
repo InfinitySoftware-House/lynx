@@ -14,7 +14,8 @@ first. Ideas to start from are in [TODO.md](TODO.md) (Italian).
 | `src/mac.rs` | macOS screen capture, pipes and system dialogs |
 | `package.ps1`, `package.sh`, `macos/` | build the Windows exe and the macOS app |
 | `assets/icon.png` | `macos/icon.svg` as shown inside Lynx Studio |
-| `static/index.html` | viewer page, embedded in the relay |
+| `static/index.html` | viewer page (served at `/watch`), embedded in the relay |
+| `site/` | public presentation page (root of the site); the name is set in `site/render.sh` |
 | `deploy/` | Docker Compose files and deploy script |
 
 ## Why the relay is our own
