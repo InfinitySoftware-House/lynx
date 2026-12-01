@@ -34,7 +34,8 @@ The streaming app, **Lynx Studio**, and the viewer page are currently in Italian
 - **AV1** by default (10-bit on NVENC), H.264 as a fallback.
 - **Nitido**, optional, on the viewer's side: when the picture is shown larger than it arrives, the
   page can upscale and sharpen it on the viewer's GPU with AMD FidelityFX Super Resolution 1. Off
-  by default; the **Nitido** button or `U` turns it on, and a slider sets the sharpness.
+  by default; the **Nitido** button or `U` turns it on, and a slider sets the sharpness, from none to the
+  maximum (disabled while the picture is not enlarged).
 
 ## Self-hosting
 

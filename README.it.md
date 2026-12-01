@@ -482,9 +482,10 @@ ricordati dal browser, e lo schermo resta acceso mentre si guarda.
 
 **Nitido** (o `U`) accende AMD FidelityFX Super Resolution 1: quando il video è mostrato più grande
 di come arriva, la pagina lo ingrandisce e lo rende più nitido sulla GPU di chi guarda, con un
-cursore per la nitidezza. È spento di default perché usa GPU e batteria; la scelta viene
-ricordata. Senza WebGL 2 con accelerazione hardware resta il video normale, e anche la
-finestrella flottante mostra il video normale.
+cursore per la nitidezza, da nulla al massimo (disattivato quando il video non è ingrandito). È
+spento di default perché usa GPU e batteria; la scelta viene ricordata. Senza WebGL 2 con
+accelerazione hardware resta il video normale, e anche la finestrella flottante mostra il video
+normale.
 
 ## Test in locale
 
