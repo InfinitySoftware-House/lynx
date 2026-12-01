@@ -44,7 +44,10 @@
   .btn:focus-visible, a:focus-visible { outline:3px solid var(--amber); outline-offset:3px; }
   .mono { font-family:var(--mono); font-size:12.5px; letter-spacing:.08em; text-transform:uppercase; }
 
-  .hero { padding:150px 0 110px; }
+  .hero { min-height:100vh; min-height:100svh; display:flex; flex-direction:column; justify-content:center; padding:110px 0 90px; position:relative; }
+  .cue { position:absolute; left:50%; bottom:28px; display:grid; justify-items:center; gap:8px; transform:translateX(-50%); color:var(--dim); text-decoration:none; }
+  .cue i { width:1.5px; height:44px; background:linear-gradient(var(--ink), transparent); transform-origin:top; animation:cue 2s var(--ease) infinite; }
+  @keyframes cue { 0% { transform:scaleY(0); } 60% { transform:scaleY(1); opacity:1; } 100% { transform:scaleY(1); opacity:0; } }
   .hero .top { display:grid; grid-template-columns:1.55fr 1fr; gap:48px; align-items:end; }
   .hero h1 { margin:18px 0 0; font-size:clamp(42px, 7vw, 92px); line-height:.95; letter-spacing:-.05em; font-weight:800; }
   .hero h1 .hl { position:relative; display:inline-block; z-index:0; }
@@ -108,7 +111,7 @@
   .rv.in { opacity:1; filter:none; transform:none; }
   .no-js .rv { opacity:1; filter:none; transform:none; } .no-js .hl::after { transform:none; animation:none; }
   @media (max-width:900px) { .hero .top { grid-template-columns:1fr; gap:28px; } .bento { grid-template-columns:1fr 1fr; } .tile, .tile.wide { grid-column:span 1; min-height:0; } .steps li { grid-template-columns:70px 1fr; } .steps li > span:last-child { grid-column:2; } .steps .k { font-size:40px; } .dl { grid-template-columns:1fr; } section { padding:80px 0; } }
-  @media (max-width:560px) { .bento { grid-template-columns:1fr; } nav a:not(.btn) { display:none; } .hero { padding-top:112px; } }
+  @media (max-width:560px) { .bento { grid-template-columns:1fr; } nav a:not(.btn) { display:none; } .hero { padding-top:96px; } }
   @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } .rv { opacity:1; filter:none; transform:none; } .hl::after { transform:none; } html { scroll-behavior:auto; } }
 </style>
 <script>try{var t=localStorage.getItem('theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t}catch(e){}</script>
@@ -142,6 +145,7 @@
         <p class="meta">Gratuito e open source, licenza MIT.</p>
       </div>
     </div>
+    <a class="cue mono" href="#perche" aria-label="Scorri"><span>Scorri</span><i></i></a>
   </div>
 
   <div class="ticker" aria-hidden="true"><div>
