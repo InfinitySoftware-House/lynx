@@ -225,7 +225,8 @@ negli streamer.
 
 ### Se qualcosa non va
 
-I messaggi di Lynx Studio si leggono con **Mostra messaggi**, sopra il tasto di avvio.
+I messaggi di Lynx Studio si leggono con l'icona a fumetto, accanto al tasto di avvio: diventa rossa se
+qualcosa è andato storto. In diretta, i badge sull'anteprima mostrano le qualità in invio.
 
 | Sintomo | Cosa controllare |
 |---|---|

@@ -909,7 +909,8 @@ mod app {
         };
         eprintln!("viewer buffer: {} ms", init.buffer_ms);
         for l in &init.layers {
-            eprintln!("layer {}x{} @ {} kbps ({})", l.width, l.height, l.kbps, l.codec);
+            // Read by the window, for the badges on the preview.
+            eprintln!("layer {}x{} {} fps @ {} kbps ({})", l.width, l.height, l.fps, l.kbps, l.codec);
         }
 
         // Resolved before anything starts: a missing device must never turn into another source.
