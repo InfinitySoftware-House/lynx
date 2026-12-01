@@ -8,7 +8,6 @@ Tra parentesi le parti toccate (un cambio al relay richiede di riavviarlo).
 - [ ] **M** Qualità per bitrate su macOS: provare HEVC e misurare con VMAF a parità di bitrate.
       (streamer)
 - [ ] **P** Passphrase per la chiave `lynx_deploy`. (deploy)
-- [ ] **P** `deploy.sh` si ferma dopo la build: correggerlo. (deploy)
 
 ## Da fare presto
 
