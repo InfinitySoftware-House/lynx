@@ -109,12 +109,17 @@
   #controls #fsrbtn { width:auto; padding:0 8px; font:600 12px/1 var(--mono); }
   #controls #fsrbtn:disabled { opacity:.4; cursor:default; }
   #controls #sharp { width:72px; }
+  /* Mixer: system sound and microphone, each with its own level. */
+  #mixer { position:absolute; right:12px; bottom:56px; display:grid; grid-template-columns:auto 120px; align-items:center; gap:4px 8px; padding:10px 12px; border-radius:8px; background:#000000e6; font-size:13px; }
+  #mixer[hidden] { display:none; }
+  #mixer input[type=range] { width:100%; margin:0; }
   input[type=range] { height:24px; padding:0; margin:0 8px 0 4px; width:96px; accent-color:var(--accent); background:transparent; border:0; }
   #player.idle { cursor:none; }
   /* Only keyboard focus keeps the controls up: a mouse click also focuses, and would pin them. */
   #player.idle #controls:not(:has(:focus-visible)) { opacity:0; pointer-events:none; }
   /* Separate rule: browsers without :open drop just this one. */
   #player.idle #controls:has(select:open) { opacity:1; pointer-events:auto; }
+  #player.idle #mixer:not(:has(:focus-visible)) { opacity:0; pointer-events:none; }
 
   #info { display:flex; flex-wrap:wrap; align-items:center; gap:16px; padding:16px 24px; border-top:1px solid var(--line); }
   #info .avatar { width:44px; height:44px; border-radius:12px; font-size:18px; }
@@ -166,6 +171,7 @@
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM16 9.5l5 5M21 9.5l-5 5"/></symbol>
+  <symbol id="i-mixer" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
   <symbol id="i-stats" viewBox="0 0 24 24"><path d="M4 20V11M10 20V4M16 20v-6M22 20H2"/></symbol>
   <symbol id="i-pip" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1"/></symbol>
   <symbol id="i-theater" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/></symbol>
@@ -212,9 +218,16 @@
       </form>
       <button id="unmute" class="primary" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-volume"/></svg>Clicca per attivare l'audio</button>
       <div id="stats" hidden></div>
+      <div id="mixer" role="group" aria-label="Mixer audio" hidden>
+        <label for="mixsys">Audio</label>
+        <input id="mixsys" class="mix" type="range" min="0" max="2" step="0.05" aria-label="Volume dell'audio di sistema">
+        <label for="mixmic">Microfono</label>
+        <input id="mixmic" class="mix" type="range" min="0" max="2" step="0.05" aria-label="Volume del microfono">
+      </div>
       <div id="controls">
         <button id="mute" type="button"><svg class="i" aria-hidden="true"><use href="#i-volume"/></svg></button>
         <input id="vol" type="range" min="0" max="1" step="0.05" aria-label="Volume">
+        <button id="mixbtn" type="button" aria-label="Mixer audio" title="Mixer audio: volume di microfono e audio di sistema (X)" aria-pressed="false" aria-controls="mixer" hidden><svg class="i" aria-hidden="true"><use href="#i-mixer"/></svg></button>
         <span class="grow"></span>
         <input id="sharp" type="range" min="0" max="1" step="0.05" aria-label="Nitidezza" title="Quanto rendere nitida l'immagine" hidden>
         <button id="fsrbtn" type="button" aria-label="Nitido" title="Nitido: quando il video è mostrato più grande di come arriva, lo ingrandisce con bordi e testi più definiti. Usa la scheda grafica di questo dispositivo (più batteria), non la rete. Tasto U" aria-pressed="false">Nitido</button>
@@ -246,6 +259,7 @@ let session = 0; // bumped on join and leave, so an abandoned connect loop stops
 let vdec = null, curLayer = -1, needKey = true, expect = 0, pending = new Map(), shown = [], lastShow = 0;
 let ahead = []; // deltas that arrived before their keyframe
 let actx = null, gain = null;
+let tgain = []; // per-track level, before the master volume: 0 system sound, 1 microphone
 let atracks = []; // audio tracks received (0 system sound, 1 microphone): { dec, next, expect }
 const st = { bytes: 0, frames: 0, resets: 0 };
 
@@ -336,7 +350,8 @@ function start() {
   // Without a user gesture (a link opened directly) it starts suspended: see `audioState`.
   actx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
   gain = actx.createGain(); gain.connect(actx.destination);
-  applyVolume();
+  tgain = [0, 1].map(i => { const g = actx.createGain(); g.connect(gain); return g; });
+  applyVolume(); applyMix();
   actx.onstatechange = audioState;
   actx.resume().catch(() => {});
   setTimeout(audioState, 300);
@@ -355,7 +370,7 @@ function stop() {
   flushBuffer(); resetVideo(); blank();
   resetAudio();
   if (actx) actx.close();
-  actx = gain = null;
+  actx = gain = null; tgain = [];
   $('#layer').length = 1; $('#layer').value = ''; $('#layer').options[0].text = 'Auto';
   $('#stats').textContent = '';
   $('#unmute').hidden = true;
@@ -1013,6 +1028,7 @@ async function readDatagrams(t) {
 function resetAudio() {
   for (const a of atracks) if (a && a.dec && a.dec.state !== 'closed') a.dec.close();
   atracks = [];
+  $('#mixbtn').hidden = true; setMixer(false);
 }
 
 /** Decoder of one track. Each is scheduled on its own, and the browser mixes them. */
@@ -1027,7 +1043,7 @@ function makeAdec(a) {
       const now = actx.currentTime;
       const lead = 0.05 + delay / 1000; // same extra delay as the video, to stay in sync
       if (a.next < now + 0.01 || a.next > now + lead + 0.2) a.next = now + lead; // underrun or drift: re-anchor
-      const src = actx.createBufferSource(); src.buffer = buf; src.connect(gain); src.start(a.next);
+      const src = actx.createBufferSource(); src.buffer = buf; src.connect(tgain[a.layer]); src.start(a.next);
       a.next += buf.duration;
     },
     error: e => { console.warn('audio', e); a.dec = null; },
@@ -1044,7 +1060,8 @@ function onAudio(b) {
   const h = header(b), dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const len = dv.getUint16(16), cur = b.subarray(18, 18 + len), prev = b.subarray(18 + len);
   if (h.layer > 1) return;
-  const a = atracks[h.layer] ||= { dec: null, next: 0, expect: -1 };
+  const a = atracks[h.layer] ||= { layer: h.layer, dec: null, next: 0, expect: -1 };
+  if (h.layer === 1) $('#mixbtn').hidden = false; // the mixer only matters when there is a microphone
   if (a.expect >= 0 && h.seq < a.expect && a.expect - h.seq < 1000) return;
   if (!a.dec || a.dec.state === 'closed') makeAdec(a);
   if (h.seq === a.expect + 1 && prev.length)  // exactly one packet lost: recover it from redundancy
@@ -1084,6 +1101,21 @@ $('#mute').onclick = () => {
   applyVolume();
 };
 applyVolume();
+
+// Levels of the two tracks, remembered per device. 1 is as sent; the microphone may be raised.
+const mix = [0, 1].map(i => { const v = Number(store.get(i ? 'mixmic' : 'mixsys') ?? 1); return v >= 0 && v <= 2 ? v : 1; });
+function applyMix() {
+  tgain.forEach((g, i) => { g.gain.value = mix[i]; });
+  $('#mixsys').value = mix[0]; $('#mixmic').value = mix[1];
+}
+for (const [i, id] of [[0, '#mixsys'], [1, '#mixmic']])
+  $(id).oninput = e => { mix[i] = +e.target.value; store.set(i ? 'mixmic' : 'mixsys', mix[i]); applyMix(); };
+function setMixer(on) {
+  $('#mixer').hidden = !on;
+  $('#mixbtn').setAttribute('aria-pressed', on);
+}
+$('#mixbtn').onclick = () => setMixer($('#mixer').hidden);
+applyMix();
 
 // ---------------------------------------------------------------- player controls
 
@@ -1155,11 +1187,11 @@ addEventListener('keydown', e => {
   if (!room || !$('#lockform').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target.closest('input:not([type=range]), select')) return;
   const key = e.key.toLowerCase();
-  if (e.target.id === 'sharp' && key.startsWith('arrow')) return; // they move this slider, not the volume
-  const button = { f: '#fs', m: '#mute', i: '#statsbtn', p: '#pipbtn', t: '#theaterbtn', u: '#fsrbtn' }[key];
+  if ((e.target.id === 'sharp' || e.target.classList.contains('mix')) && key.startsWith('arrow')) return; // they move this slider, not the volume
+  const button = { f: '#fs', m: '#mute', i: '#statsbtn', p: '#pipbtn', t: '#theaterbtn', u: '#fsrbtn', x: '#mixbtn' }[key];
   if (button) { if (!$(button).hidden) $(button).click(); }
   else if (key === 'arrowup' || key === 'arrowdown') setVolume((muted ? 0 : volume) + (key === 'arrowup' ? 0.05 : -0.05));
-  else if (key === 'escape') theater(false);
+  else if (key === 'escape') { theater(false); setMixer(false); }
   else return;
   e.preventDefault();
 });
