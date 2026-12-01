@@ -3,6 +3,13 @@
 Cose da aggiungere e migliorare. Impegno indicativo: **P** piccolo, **M** medio, **G** grande.
 Tra parentesi le parti toccate (un cambio al relay richiede di riavviarlo).
 
+## In sospeso
+
+- [ ] **M** Qualità per bitrate su macOS: provare HEVC e misurare con VMAF a parità di bitrate.
+      (streamer)
+- [ ] **P** Passphrase per la chiave `lynx_deploy`. (deploy)
+- [ ] **P** `deploy.sh` si ferma dopo la build: correggerlo. (deploy)
+
 ## Da fare presto
 
 - [ ] Primo deploy del relay da GitHub (`deploy.sh relay`), a stream finito. L'immagine Docker
@@ -107,6 +114,43 @@ Misurare prima di cambiare, soprattutto il buffer.
 - [ ] **M** Exe compilato e pubblicato come release da GitHub (ora si compila sul PC e si copia
       sul server).
 - [ ] **P** Pubblicazione automatica della pagina: il server controlla GitHub da solo.
+
+## Idee per dopo
+
+Idee di prodotto, tutte senza canali. Da valutare, non ancora impegni.
+
+### Stanze e rete
+
+- [ ] **G** Stanze effimere: un link, la stanza vive finché c'è qualcuno.
+- [ ] **G** Condivisione tra pari con WebRTC/WebTransport, con il relay solo quando gli spettatori
+      crescono.
+- [ ] **G** Sessioni collaborative: più schermi nella stessa stanza.
+- [ ] **M** Stanze collegabili e affiancate (si lega alla multivisione).
+- [ ] **G** Federazione leggera tra server Lynx.
+- [ ] **G** Host che subentra se lo streamer cade.
+
+### Qualità e banda
+
+- [ ] **M** Qualità a richiesta lato spettatore: risoluzione, fps, modalità Nitido.
+- [ ] **M** Regione ad alta qualità scelta dallo streamer (testo, minimappa) a parità di bitrate.
+- [ ] **G** Modalità testo/codice: invia delta testuali nitidi a banda quasi zero.
+- [ ] **M** Upscaler ML opzionale (WebSR) per chi ha una GPU forte.
+
+### Interazione
+
+- [ ] **G** Controllo remoto della finestra condivisa, con permesso.
+- [ ] **M** Annotazioni live disegnate dagli spettatori.
+- [ ] **P** Passaggio dello schermo a turno con un clic.
+- [ ] **G** Sandbox o app in cloud con controller a turno.
+- [ ] **M** Watch party sincronizzato di un file.
+
+### Audio, registrazione e accessibilità
+
+- [ ] **M** Mixer audio per spettatore: sistema, microfono e musica separati.
+- [ ] **M** Registrazione locale lato spettatore.
+- [ ] **M** Replay degli ultimi 30 secondi per lo spettatore, senza registrazione sul server (vedi
+      anche "Salvare gli ultimi 30 secondi").
+- [ ] **G** Sottotitoli e traduzione live locali nel browser (Whisper WebGPU).
 
 ## Limiti accettati per ora
 
