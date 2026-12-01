@@ -96,7 +96,7 @@
   /* keep the scene out of the text: visible in the top band and on the right edge only */
   .bg.b1, .bg.b2, .bg.b6, .bg.b7, .bg.b8 { -webkit-mask-image:linear-gradient(to bottom, #000 0, #000 24%, transparent 44%), linear-gradient(to left, #000 0, #000 22%, transparent 40%); mask-image:linear-gradient(to bottom, #000 0, #000 24%, transparent 44%), linear-gradient(to left, #000 0, #000 22%, transparent 40%); }
   .bg.b3, .bg.b5 { opacity:.7; }
-  @media (max-width:1100px) { .b8 svg { transform:scale(.8); transform-origin:bottom right; } }
+  @media (max-width:1100px) { .b8 svg { width:92px; height:107px; } }
   .tile h3, .tile p, .tile .n { text-shadow:0 0 14px var(--card); }
   .tile.dark h3, .tile.dark p, .tile.dark .n { text-shadow:0 0 14px var(--blk); }
   .tile.amber h3, .tile.amber p, .tile.amber .n { text-shadow:0 0 14px var(--amber); }
@@ -164,16 +164,13 @@
   @keyframes b7 { 0%,25% { transform:translateY(0); } 33%,58% { transform:translateY(30px); } 66%,92% { transform:translateY(60px); } 100% { transform:translateY(0); } }
 
   /* 08 passcode: dots typed, then the lock opens */
-  .b8 .dots { right:22px; top:24px; display:flex; gap:12px; }
-  .b8 .dots b { position:static; width:14px; height:14px; border-radius:50%; background:currentColor; opacity:.5; transform:scale(0); animation:b8d 6s var(--ease) infinite; }
-  .b8 .dots b:nth-child(2) { animation-delay:.2s; } .b8 .dots b:nth-child(3) { animation-delay:.4s; } .b8 .dots b:nth-child(4) { animation-delay:.6s; }
-  @keyframes b8d { 0%,5% { transform:scale(0); } 15%,70% { transform:scale(1); } 85%,100% { transform:scale(0); } }
-  .b8 svg { inset:auto; right:12px; bottom:10px; width:92px; height:92px; }
-  .b8 .sh { fill:none; stroke:currentColor; stroke-width:7; stroke-linecap:round; stroke-opacity:.45; transform-origin:70px 46px; animation:b8s 6s var(--ease) infinite; }
-  .b8 .bd { fill:currentColor; fill-opacity:.35; }
-  .b8 .ring { fill:none; stroke:currentColor; stroke-opacity:.35; transform-origin:55px 70px; animation:b8r 6s ease-out infinite; }
-  @keyframes b8s { 0%,35% { transform:translateY(0) rotate(0); } 50%,75% { transform:translateY(-10px) rotate(-22deg); } 90%,100% { transform:translateY(0) rotate(0); } }
-  @keyframes b8r { 0%,35% { transform:scale(.6); opacity:0; } 40% { opacity:.8; } 75%,100% { transform:scale(2.4); opacity:0; } }
+  .b8 svg { inset:auto; right:12px; bottom:8px; width:112px; height:130px; overflow:visible; }
+  .b8 .sh { fill:none; stroke:currentColor; stroke-opacity:.5; stroke-width:9; stroke-linecap:round; transform-origin:82px 66px; animation:b8s 6s cubic-bezier(.5,0,.2,1) infinite; }
+  .b8 .bd { fill:url(#lk); }
+  .b8 .hl { fill:none; stroke:#fff; stroke-opacity:.35; stroke-width:3.5; stroke-linecap:round; }
+  .b8 .kh { fill:var(--card); animation:b8k 6s ease-in-out infinite; }
+  @keyframes b8s { 0%,30% { transform:translateY(0) rotate(0); } 42%,72% { transform:translateY(-12px) rotate(-26deg); } 86%,100% { transform:translateY(0) rotate(0); } }
+  @keyframes b8k { 0%,30%,86%,100% { opacity:1; } 42%,72% { opacity:.55; } }
   .steps { margin:56px 0 0; padding:0; list-style:none; border-top:1.5px solid var(--ink); }
   .steps li { display:grid; grid-template-columns:120px 1fr 1.2fr; gap:24px; align-items:baseline; padding:30px 0; border-bottom:1.5px solid var(--line); transition:padding .35s var(--ease), background .3s; }
   .steps li:hover { padding-left:18px; background:var(--amber-soft); }
@@ -264,7 +261,7 @@
         <div class="tile wide rv" style="--d:.08s"><div class="bg b5" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="n mono">05</span><h3>Mixer audio</h3><p>Audio di sistema e microfono sono tracce separate, ognuna con il suo volume. Anche chi guarda può regolarli.</p></div>
         <div class="tile rv"><div class="bg b6" aria-hidden="true"><svg viewBox="0 0 360 220" preserveAspectRatio="xMaxYMax slice"><path class="hi" d="M190 168 L340 150"/><path class="pen" d="M180 190 C220 120 240 200 270 110 S320 60 345 40"/><path class="ring" d="M300 96 C340 70 355 130 318 150 C285 168 262 120 300 96"/></svg></div><span class="n mono">06</span><h3>Annotazioni live</h3><p>Gli spettatori disegnano con penna ed evidenziatore sopra il video; i segni restano visibili per pochi secondi. Chi trasmette può disattivarle.</p></div>
         <div class="tile rv" style="--d:.08s"><div class="bg b7" aria-hidden="true"><u>GENERICO</u><u>TESTO</u><u>GAMING</u><i></i></div><span class="n mono">07</span><h3>Preset per ogni uso</h3><p>Generico, testo/codice o gaming. Con «testo/codice» Nitido parte già acceso per chi guarda.</p></div>
-        <div class="tile rv" style="--d:.16s"><div class="bg b8" aria-hidden="true"><svg viewBox="0 0 110 110"><path class="sh" d="M36 56V40a19 19 0 0 1 38 0v16"/><rect class="bd" x="22" y="52" width="66" height="44" rx="10"/></svg></div><span class="n mono">08</span><h3>Stanze con passcode</h3><p>Stanze aperte o protette da passcode, visibili nella pagina del server oppure private, condivise solo con il link.</p></div>
+        <div class="tile rv" style="--d:.16s"><div class="bg b8" aria-hidden="true"><svg viewBox="0 0 120 140"><defs><linearGradient id="lk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".6"/><stop offset="1" stop-color="currentColor" stop-opacity=".3"/></linearGradient></defs><path class="sh" d="M38 66V46a22 22 0 0 1 44 0v20"/><rect class="bd" x="22" y="62" width="76" height="58" rx="15"/><path class="hl" d="M32 76q0-7 8-7h14" /><circle class="kh" cx="60" cy="88" r="7.5"/><path class="kh" d="M56.500 92h7l1.500 15h-10z"/></svg></div><span class="n mono">08</span><h3>Stanze con passcode</h3><p>Stanze aperte o protette da passcode, visibili nella pagina del server oppure private, condivise solo con il link.</p></div>
       </div>
     </div>
   </section>
