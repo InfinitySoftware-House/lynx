@@ -13,7 +13,8 @@
         docker compose -f deploy/compose.yaml up -d --build --wait
         test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8095/watch)" = 401 # private: asks for the password
         curl -fsS http://127.0.0.1:8095/ | grep -q '<title>'
-        test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' 'http://127.0.0.1:8095/?room=x')" = '302 /watch?room=x'
+        curl -s -o /dev/null -D - 'http://127.0.0.1:8095/?room=x' | grep -qi '^location: /watch?room=x' # old links keep working
+        curl -fsS 'http://127.0.0.1:8095/?lang=en' | grep -q '<html lang="en"'
     else
         old=$(docker container inspect -f '{{.Image}}' lynx 2>/dev/null || true)
         docker compose -f deploy/relay.yaml build # the running relay keeps serving meanwhile
