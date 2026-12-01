@@ -275,6 +275,7 @@ async fn main() -> Result<()> {
     let list_state = state.clone();
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("../../static/index.html")) }))
+        .route("/watch", get(|| async { Html(include_str!("../../static/index.html")) }))
         .route("/config", get(move || async move { Json(page_cfg) }))
         .route("/rooms", get(move || async move { Json(list_state.listing()) }));
 

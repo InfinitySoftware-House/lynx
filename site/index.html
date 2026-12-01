@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- {{NAME}} è il nome del prodotto: lo sostituisce lo script site/render.sh (e il Dockerfile) al momento della pubblicazione. -->
+<title>{{NAME}} — condividi lo schermo in alta qualità, sul tuo server</title>
+<meta name="description" content="{{NAME}} è un software self-hosted per trasmettere schermo e finestre a chi vuoi, con qualità alta e senza account: chi guarda apre un link nel browser.">
+<meta name="theme-color" content="#0f0f0e">
+<meta property="og:title" content="{{NAME}}">
+<meta property="og:description" content="Condividi schermo e finestre in alta qualità dal tuo server. Chi guarda apre solo un link.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23f0a63a' d='M2 1l6.5 6.5q3.500-1 7 0L22 1l-1.500 10 1.500 4.500h-4.500L12 23l-5.500-7.500H2L3.500 11z'/%3E%3Cpath fill='%230f0f0e' d='M6 10.500l4.500 1.500-.800 2-3-1zM18 10.500L13.500 12l.800 2 3-1z'/%3E%3C/svg%3E">
+<style>
+  :root { color-scheme: dark; --deep:#0f0f0e; --bg:#141413; --surface:#1b1a18; --field:#242320; --line:#eeece81a; --text:#eeece8; --dim:#a8a39b; --muted:#8a867f; --accent:#f0a63a; --accent-hover:#f5b85c; --ink:#1a1306; }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif; }
+  a { color:inherit; }
+  .wrap { width:min(1080px, 100% - 32px); margin:0 auto; }
+  header { position:sticky; top:0; z-index:5; background:#0f0f0ee6; backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
+  header .wrap { display:flex; align-items:center; justify-content:space-between; height:60px; }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:650; font-size:18px; text-decoration:none; }
+  .brand svg { width:26px; height:26px; color:var(--accent); }
+  nav { display:flex; gap:20px; align-items:center; font-size:14px; color:var(--dim); }
+  nav a { text-decoration:none; } nav a:hover { color:var(--text); }
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:46px; padding:0 22px; border-radius:10px; border:1px solid var(--line); background:var(--field); color:var(--text); font-weight:600; text-decoration:none; }
+  .btn:hover { border-color:#eeece840; }
+  .btn.primary { background:var(--accent); color:var(--ink); border-color:var(--accent); }
+  .btn.primary:hover { background:var(--accent-hover); border-color:var(--accent-hover); }
+  .btn:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+  .hero { padding:88px 0 64px; text-align:center; }
+  .hero h1 { margin:0 auto 20px; max-width:18ch; font-size:clamp(34px, 6vw, 60px); line-height:1.08; letter-spacing:-.02em; }
+  .hero h1 em { font-style:normal; color:var(--accent); }
+  .hero p.lead { margin:0 auto 32px; max-width:60ch; color:var(--dim); font-size:clamp(16px, 2vw, 19px); }
+  .cta { display:flex; flex-wrap:wrap; gap:12px; justify-content:center; }
+  .note { margin-top:14px; font-size:13px; color:var(--muted); }
+  .shot { margin:56px auto 0; max-width:960px; border:1px solid var(--line); border-radius:14px; overflow:hidden; background:var(--deep); box-shadow:0 30px 80px #0008; }
+  .shot img { display:block; width:100%; height:auto; }
+  section { padding:72px 0; }
+  section.alt { background:var(--deep); border-block:1px solid var(--line); }
+  h2 { margin:0 0 12px; font-size:clamp(26px, 4vw, 36px); letter-spacing:-.01em; line-height:1.2; }
+  .sub { margin:0 0 40px; max-width:62ch; color:var(--dim); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:16px; }
+  .card { padding:22px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
+  .card h3 { margin:0 0 8px; font-size:17px; }
+  .card p { margin:0; color:var(--dim); font-size:15px; }
+  .why { display:grid; grid-template-columns:1fr 1fr; gap:40px; align-items:center; }
+  .why img { width:100%; border:1px solid var(--line); border-radius:14px; }
+  .steps { counter-reset:s; display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); padding:0; list-style:none; margin:0; }
+  .steps li { counter-increment:s; padding:22px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
+  .steps li::before { content:counter(s); display:grid; place-items:center; width:32px; height:32px; margin-bottom:12px; border-radius:50%; background:var(--accent); color:var(--ink); font-weight:700; }
+  .steps strong { display:block; margin-bottom:4px; }
+  .steps span { color:var(--dim); font-size:15px; }
+  .dl { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:16px; }
+  .dl .card { display:flex; flex-direction:column; gap:14px; }
+  .tag { align-self:flex-start; padding:2px 10px; border-radius:99px; background:var(--field); border:1px solid var(--line); color:var(--dim); font-size:12px; }
+  ul.plain { margin:0; padding-left:18px; color:var(--dim); font-size:15px; }
+  footer { padding:36px 0 48px; border-top:1px solid var(--line); color:var(--muted); font-size:14px; }
+  footer .wrap { display:flex; flex-wrap:wrap; gap:12px 24px; justify-content:space-between; }
+  footer a { color:var(--dim); }
+  @media (max-width:780px) { .why { grid-template-columns:1fr; gap:24px; } nav a.hide-s { display:none; } .hero { padding-top:56px; } section { padding:52px 0; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 1l6.5 6.5q3.500-1 7 0L22 1l-1.500 10 1.500 4.500h-4.500L12 23l-5.500-7.500H2L3.500 11z"/><path fill="#0f0f0e" d="M6 10.500l4.500 1.500-.800 2-3-1zM18 10.500L13.500 12l.800 2 3-1z"/></svg>{{NAME}}</a>
+    <nav>
+      <a class="hide-s" href="#funzioni">Funzioni</a>
+      <a class="hide-s" href="#come">Come funziona</a>
+      <a class="btn primary" style="min-height:38px;padding:0 16px" href="#scarica">Scarica</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <h1>Il tuo schermo, <em>nitido</em> per chi guarda.</h1>
+    <p class="lead">{{NAME}} trasmette schermo e finestre dal tuo computer a chi vuoi, passando da un server tuo. Qualità alta, nessun account da creare: chi guarda apre un link nel browser.</p>
+    <div class="cta">
+      <a class="btn primary" href="#scarica">Scarica {{STUDIO}}</a>
+      <a class="btn" href="/watch">Guarda una stanza</a>
+    </div>
+    <p class="note">Per Windows e Mac · gratuito e open source (licenza MIT)</p>
+    <div class="shot"><img src="/img/studio-in-diretta.png" width="2000" height="1430" alt="{{STUDIO}} durante una diretta: nome della stanza, link da condividere, volumi e stato dello stream"></div>
+  </div>
+
+  <section class="alt" id="perche">
+    <div class="wrap why">
+      <div>
+        <h2>Nato perché 720p non basta</h2>
+        <p class="sub" style="margin-bottom:0">Condividere lo schermo su Discord gratis arriva a 720p: i testi si sfocano e nei giochi i fotogrammi al secondo non sono garantiti. {{NAME}} è nato per cambiare questo, senza abbonamenti: il video passa da un relay che gestisci tu e a ogni spettatore arriva la versione migliore che la sua connessione regge.</p>
+      </div>
+      <div class="card">
+        <h3>Pensato per due cose</h3>
+        <ul class="plain">
+          <li>Facile: scegli lo schermo o la finestra, premi «Vai in diretta», condividi il link.</li>
+          <li>Alta qualità: risoluzione e fluidità fin dove la tua rete e il tuo computer arrivano.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="funzioni">
+    <div class="wrap">
+      <h2>Quello che c'è già</h2>
+      <p class="sub">Funzioni presenti nell'app e nella pagina di chi guarda.</p>
+      <div class="grid">
+        <div class="card"><h3>Cattura facile</h3><p>Condividi uno schermo intero o una singola finestra. Su Windows anche schede di acquisizione e webcam.</p></div>
+        <div class="card"><h3>Più spettatori, un solo upload</h3><p>Il relay inoltra il tuo video a tutti: invii ogni livello di qualità una volta, non una per spettatore.</p></div>
+        <div class="card"><h3>Qualità per ogni spettatore</h3><p>Chi ha una buona rete vede la qualità piena, chi ne ha una peggiore scende di livello da solo, senza che il ritardo cresca.</p></div>
+        <div class="card"><h3>Nitido</h3><p>Opzionale, sul dispositivo di chi guarda: se l'immagine è mostrata più grande di come arriva, la ingrandisce con AMD FidelityFX Super Resolution 1 (FSR 1) per testi e bordi più definiti.</p></div>
+        <div class="card"><h3>Mixer audio</h3><p>Audio di sistema e microfono sono tracce separate, ognuna con il suo volume. Anche chi guarda può regolarli.</p></div>
+        <div class="card"><h3>Annotazioni live</h3><p>Gli spettatori disegnano con penna ed evidenziatore sopra il video; i segni restano visibili per pochi secondi. Chi trasmette può disattivarle.</p></div>
+        <div class="card"><h3>Preset per ogni uso</h3><p>Generico, testo/codice o gaming. Con «testo/codice» Nitido parte già acceso per chi guarda.</p></div>
+        <div class="card"><h3>Stanze con passcode</h3><p>Stanze aperte o protette da passcode. Puoi mostrarle nella pagina del server o tenerle private, condivise solo con il link.</p></div>
+        <div class="card"><h3>Self-hosted</h3><p>Il relay gira sul tuo server: scegli tu dominio e chi può trasmettere. Il codice è pubblico.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt" id="come">
+    <div class="wrap">
+      <h2>Come funziona</h2>
+      <p class="sub">Tre passi, poi basta un link.</p>
+      <ol class="steps">
+        <li><strong>Apri {{STUDIO}}</strong><span>Scegli lo schermo o la finestra, i volumi e il preset di qualità.</span></li>
+        <li><strong>Vai in diretta</strong><span>Dai un nome alla stanza, con o senza passcode, e premi «Vai in diretta».</span></li>
+        <li><strong>Condividi il link</strong><span>Chi guarda lo apre in Chrome o Edge: niente da installare, niente account.</span></li>
+      </ol>
+      <div class="shot" style="margin-top:40px"><img src="/img/studio-impostazioni.png" loading="lazy" width="2000" height="1430" alt="Impostazioni di {{STUDIO}}: stanza, passcode, sorgente video, audio, microfono e qualità"></div>
+    </div>
+  </section>
+
+  <section id="scarica">
+    <div class="wrap">
+      <h2>Scarica {{STUDIO}}</h2>
+      <p class="sub">L'app per chi trasmette. Per guardare basta il browser.</p>
+      <div class="dl">
+        <div class="card">
+          <h3>Windows</h3>
+          <p>Serve una scheda grafica NVIDIA o AMD. Un solo file, senza installazione.</p>
+          <a class="btn primary" href="/lynx-studio.exe" download>Scarica per Windows</a>
+        </div>
+        <div class="card">
+          <span class="tag">Meno provata</span>
+          <h3>Mac</h3>
+          <p>Mac con Apple Silicon, solo schermo intero. È la versione meno provata. L'app non è ancora notarizzata: al primo avvio macOS chiede di confermarla in Impostazioni di Sistema.</p>
+          <a class="btn" href="/streamer-download" download>Scarica per Mac</a>
+        </div>
+      </div>
+      <p class="note" style="margin-top:24px">Per guardare serve Chrome o Edge. Hai già il link di una stanza? <a href="/watch">Apri la pagina degli stream</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>{{NAME}} · software libero con licenza MIT</span>
+    <span><a href="https://github.com/InfinitySoftware-House/lynx">Codice e guida all'installazione</a> · <a href="/watch">Guarda uno stream</a></span>
+  </div>
+</footer>
+</body>
+</html>
