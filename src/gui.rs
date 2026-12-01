@@ -40,9 +40,53 @@ use crate::mac::pick_config;
 const MAX_MBPS: u32 = 80;
 const MAX_BUFFER_MS: u32 = 1000;
 
-const DEFAULT_AUDIO: &str =
-    if cfg!(windows) { "Predefinita di Windows (quello che senti)" } else { "Predefinita del Mac (quello che senti)" };
-const DEFAULT_MIC: &str = if cfg!(windows) { "Predefinito di Windows" } else { "Predefinito del Mac" };
+/// Language of the window's texts. Proper names and the streamer's own messages are not translated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum Lingua {
+    #[default]
+    It,
+    En,
+}
+
+impl Lingua {
+    /// The text in this language. Both are given where it is used, so none can be missing.
+    pub fn t<'a>(self, it: &'a str, en: &'a str) -> &'a str {
+        match self {
+            Lingua::It => it,
+            Lingua::En => en,
+        }
+    }
+}
+
+/// Anything but "en", also a value written by a newer version, is the default.
+impl From<String> for Lingua {
+    fn from(code: String) -> Self {
+        if code == "en" { Lingua::En } else { Lingua::It }
+    }
+}
+
+impl From<Lingua> for String {
+    fn from(l: Lingua) -> Self {
+        l.t("it", "en").into()
+    }
+}
+
+fn default_audio(l: Lingua) -> &'static str {
+    if cfg!(windows) {
+        l.t("Predefinita di Windows (quello che senti)", "Windows default (what you hear)")
+    } else {
+        l.t("Predefinita del Mac (quello che senti)", "Mac default (what you hear)")
+    }
+}
+
+fn default_mic(l: Lingua) -> &'static str {
+    if cfg!(windows) {
+        l.t("Predefinito di Windows", "Windows default")
+    } else {
+        l.t("Predefinito del Mac", "Mac default")
+    }
+}
 
 /// The app's icon, drawn from `macos/icon.svg`:
 /// `sips -s format png -z 128 128 macos/icon.svg --out assets/icon.png`.
@@ -72,12 +116,15 @@ enum Section {
     Server,
 }
 
-const SECTIONS: [(Section, &str); 4] =
-    [(Section::Room, "Stanza"), (Section::Video, "Video"), (Section::Audio, "Audio"), (Section::Server, "Server")];
+fn sections(l: Lingua) -> [(Section, &'static str); 4] {
+    [(Section::Room, l.t("Stanza", "Room")), (Section::Video, "Video"), (Section::Audio, "Audio"), (Section::Server, "Server")]
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
+    /// Language of this window.
+    language: Lingua,
     /// Relay URL, `https://host:port`.
     server: String,
     /// Address of the page viewers open, empty = the relay's own.
@@ -141,6 +188,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            language: Lingua::It,
             server: String::new(),
             page: String::new(),
             token: String::new(),
@@ -225,22 +273,32 @@ impl Settings {
 
     /// What still prevents starting, if anything, and the section where to fix it.
     fn problem(&self) -> Option<(Section, &'static str)> {
+        let l = self.language;
         if !self.room_ok() {
-            Some((Section::Room, "Stanza: da 1 a 64 caratteri tra lettere, numeri, - e _."))
+            Some((Section::Room, l.t(
+                "Stanza: da 1 a 64 caratteri tra lettere, numeri, - e _.",
+                "Room: 1 to 64 characters among letters, numbers, - and _.",
+            )))
         } else if trimmed(&self.server).is_empty() {
-            Some((Section::Server, "Scrivi l'URL del server nella sezione Server."))
+            Some((Section::Server, l.t(
+                "Scrivi l'URL del server nella sezione Server.",
+                "Type the server URL in the Server section.",
+            )))
         } else if !url_ok(trimmed(&self.server)) {
-            Some((Section::Server, "Server: scrivi https://nome:porta, senza altro."))
+            Some((Section::Server, l.t(
+                "Server: scrivi https://nome:porta, senza altro.",
+                "Server: type https://name:port, nothing else.",
+            )))
         } else if !url_ok(self.page()) {
-            Some((Section::Server, "Pagina: scrivi https://nome, senza altro."))
+            Some((Section::Server, l.t("Pagina: scrivi https://nome, senza altro.", "Page: type https://name, nothing else.")))
         } else if self.token.trim().is_empty() {
-            Some((Section::Server, "Scrivi il token nella sezione Server."))
+            Some((Section::Server, l.t("Scrivi il token nella sezione Server.", "Type the token in the Server section.")))
         } else if !self.token.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-            Some((Section::Server, "Token: solo lettere, numeri, - e _."))
+            Some((Section::Server, l.t("Token: solo lettere, numeri, - e _.", "Token: only letters, numbers, - and _.")))
         } else if self.share_device && self.video_device.is_empty() {
-            Some((Section::Video, "Scegli il dispositivo video."))
+            Some((Section::Video, l.t("Scegli il dispositivo video.", "Choose the video device.")))
         } else if self.share_window && !self.share_device && self.hwnd == 0 {
-            Some((Section::Video, "Scegli la finestra da condividere."))
+            Some((Section::Video, l.t("Scegli la finestra da condividere.", "Choose the window to share.")))
         } else {
             None
         }
@@ -368,7 +426,8 @@ fn settings_path() -> Option<PathBuf> {
 // shortcut: passcode and token are saved in clear text in the user's profile; use DPAPI or the
 // Keychain if the computer is shared with people who must not see them.
 fn save(s: &Settings) -> Result<()> {
-    let path = settings_path().context("cartella delle impostazioni non trovata")?;
+    let path = settings_path()
+        .context(s.language.t("cartella delle impostazioni non trovata", "settings folder not found").to_string())?;
     std::fs::create_dir_all(path.parent().unwrap())?;
     write(s, &path)
 }
@@ -383,12 +442,19 @@ fn write(s: &Settings, path: &Path) -> Result<()> {
 }
 
 /// Reads an exported file. The ffmpeg path stays this PC's: a file received from someone else
-/// must not choose which program runs.
-fn imported(bytes: &[u8], ffmpeg: &str) -> Result<Settings> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).context("file non leggibile")?;
+/// must not choose which program runs. So does the language.
+fn imported(bytes: &[u8], ffmpeg: &str, l: Lingua) -> Result<Settings> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).context(l.t("file non leggibile", "unreadable file").to_string())?;
     // Every field has a default, so without this any JSON would wipe the settings.
-    anyhow::ensure!(value.get("room").is_some() || value.get("server").is_some(), "non è una configurazione di Lynx");
-    let mut s: Settings = serde_json::from_value(value).context("configurazione non valida")?;
+    anyhow::ensure!(
+        value.get("room").is_some() || value.get("server").is_some(),
+        "{}",
+        l.t("non è una configurazione di Lynx", "not a Lynx configuration")
+    );
+    let mut s: Settings =
+        serde_json::from_value(value).context(l.t("configurazione non valida", "invalid configuration").to_string())?;
+    s.language = l;
     s.ffmpeg = ffmpeg.to_string();
     s.adapt();
     Ok(s)
@@ -396,9 +462,12 @@ fn imported(bytes: &[u8], ffmpeg: &str) -> Result<Settings> {
 
 /// Windows dialog to choose a .config file; `None` if cancelled.
 #[cfg(windows)]
-fn pick_config(save: bool) -> Option<PathBuf> {
+fn pick_config(save: bool, l: Lingua) -> Option<PathBuf> {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let filter = wide("Configurazione Lynx (*.config)\0*.config\0Tutti i file\0*.*\0");
+    let filter = wide(l.t(
+        "Configurazione Lynx (*.config)\0*.config\0Tutti i file\0*.*\0",
+        "Lynx configuration (*.config)\0*.config\0All files\0*.*\0",
+    ));
     let extension = wide("config");
     let mut file = vec![0; 32768];
     if save {
@@ -453,11 +522,16 @@ fn push(log: &Log, line: String) {
 }
 
 /// Why the preview stopped, from the last messages of the process that made it.
-fn explain(log: &VecDeque<String>) -> String {
+fn explain(log: &VecDeque<String>, lang: Lingua) -> String {
     if log.iter().any(|l| l.contains("screen recording is not allowed")) {
-        return "Consenti a Lynx Studio la registrazione dello schermo in Impostazioni di Sistema > Privacy e \
-                sicurezza, poi chiudi e riapri l'app. Se risulta già consentita, toglila dall'elenco e consentila \
-                di nuovo."
+        return lang
+            .t(
+                "Consenti a Lynx Studio la registrazione dello schermo in Impostazioni di Sistema > Privacy e \
+                 sicurezza, poi chiudi e riapri l'app. Se risulta già consentita, toglila dall'elenco e consentila \
+                 di nuovo.",
+                "Allow Lynx Studio to record the screen in System Settings > Privacy & Security, then quit and \
+                 reopen the app. If it already shows as allowed, remove it from the list and allow it again.",
+            )
             .into();
     }
     let said: Vec<&str> = log.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
@@ -546,7 +620,12 @@ struct App {
     section: Section,
     /// The icon beside the name, once the window is up.
     logo: Option<egui::TextureHandle>,
+    /// Windows: one description for each screen.
+    #[cfg(windows)]
     screens: Vec<String>,
+    /// macOS: how many screens there are; their names depend on the language.
+    #[cfg(target_os = "macos")]
+    screens: usize,
     /// Refreshed each time the audio menu is opened.
     devices: Vec<AudioDevice>,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -574,7 +653,8 @@ struct App {
 impl App {
     fn start(&mut self, ctx: &egui::Context) -> Result<()> {
         if let Err(e) = save(&self.s) {
-            push(&self.log, format!("impostazioni non salvate: {e:#}"));
+            let what = self.s.language.t("impostazioni non salvate", "settings not saved");
+            push(&self.log, format!("{what}: {e:#}"));
         }
         self.stop_idle();
         self.alert = false;
@@ -595,7 +675,8 @@ impl App {
             .stderr(Stdio::piped());
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
-        let mut child = command.spawn().context("avvio dello streamer")?;
+        let what = self.s.language.t("avvio dello streamer", "starting the streamer");
+        let mut child = command.spawn().context(what.to_string())?;
         // A new one: a process that is ending cannot write into it.
         self.frame = Frame::default();
         self.preview = None;
@@ -664,27 +745,34 @@ impl App {
 
     fn room(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.s;
-        card(ui, "Stanza", |ui| {
-            text(ui, "Nome", &mut s.room, "es. gta6", false);
-            text(ui, "Passcode per chi guarda", &mut s.password, "vuoto = stanza aperta", true);
-            ui.checkbox(&mut s.listed, "Mostra la stanza nella pagina del server");
-            ui.checkbox(&mut s.annotations, "Gli spettatori possono disegnare sul video")
-                .on_hover_text("I segni restano visibili agli altri spettatori per pochi secondi e non entrano nel video.");
+        let l = s.language;
+        card(ui, l.t("Stanza", "Room"), |ui| {
+            text(ui, l.t("Nome", "Name"), &mut s.room, l.t("es. gta6", "e.g. gta6"), false);
+            let passcode = l.t("Passcode per chi guarda", "Passcode for viewers");
+            text(ui, passcode, &mut s.password, l.t("vuoto = stanza aperta", "empty = open room"), true);
+            ui.checkbox(&mut s.listed, l.t("Mostra la stanza nella pagina del server", "List the room on the server's page"));
+            ui.checkbox(&mut s.annotations, l.t("Gli spettatori possono disegnare sul video", "Viewers can draw on the video"))
+                .on_hover_text(l.t(
+                    "I segni restano visibili agli altri spettatori per pochi secondi e non entrano nel video.",
+                    "Other viewers see the strokes for a few seconds; they are not part of the video.",
+                ));
         });
         self.share(ui);
     }
 
     fn video(&mut self, ui: &mut egui::Ui) {
+        let screens = self.screen_names();
         let s = &mut self.s;
+        let l = s.language;
         #[cfg(windows)]
         let videos = &self.videos;
-        let screens = &self.screens;
-        card(ui, "Sorgente video", |ui| {
+        card(ui, l.t("Sorgente video", "Video source"), |ui| {
             // A Mac only shares screens: no kind to choose.
             #[cfg(windows)]
             {
                 let mut kind = if s.share_device { 2 } else { u8::from(s.share_window) };
-                segmented(ui, &mut kind, &[(0, "Schermo"), (1, "Finestra"), (2, "Dispositivo")]);
+                let kinds = [(0, l.t("Schermo", "Screen")), (1, l.t("Finestra", "Window")), (2, l.t("Dispositivo", "Device"))];
+                segmented(ui, &mut kind, &kinds);
                 (s.share_window, s.share_device) = (kind == 1, kind == 2);
             }
             #[cfg(windows)]
@@ -700,10 +788,10 @@ impl App {
             #[cfg(target_os = "macos")]
             let other = false;
             if !other {
-                let label = caption(ui, "Schermo");
+                let label = caption(ui, l.t("Schermo", "Screen"));
                 s.monitor = if s.monitor < screens.len() { s.monitor } else { 0 };
                 egui::ComboBox::from_id_salt("screen")
-                    .selected_text(screens.get(s.monitor).map_or("nessuno", String::as_str))
+                    .selected_text(screens.get(s.monitor).map_or(l.t("nessuno", "none"), String::as_str))
                     .width(ui.available_width())
                     .truncate()
                     .show_ui(ui, |ui| {
@@ -715,17 +803,24 @@ impl App {
                     .labelled_by(label);
             }
         });
-        card(ui, "Anteprima", |ui| {
-            ui.checkbox(&mut s.show_preview, "Mostra l'anteprima");
-            hint(ui, "Vedi qui ciò che mandi, anche prima della diretta. Spegnila se il computer fatica.");
+        card(ui, l.t("Anteprima", "Preview"), |ui| {
+            ui.checkbox(&mut s.show_preview, l.t("Mostra l'anteprima", "Show the preview"));
+            hint(ui, l.t(
+                "Vedi qui ciò che mandi, anche prima della diretta. Spegnila se il computer fatica.",
+                "See here what you send, even before going live. Turn it off if the computer struggles.",
+            ));
         });
-        card(ui, "Qualità", |ui| {
+        card(ui, l.t("Qualità", "Quality"), |ui| {
             let was = Profile::parse(&s.profile).unwrap_or_default();
             let mut profile = was;
             segmented(
                 ui,
                 &mut profile,
-                &[(Profile::General, "Generico"), (Profile::Text, "Testo/codice"), (Profile::Gaming, "Gaming")],
+                &[
+                    (Profile::General, l.t("Generico", "General")),
+                    (Profile::Text, l.t("Testo/codice", "Text/code")),
+                    (Profile::Gaming, "Gaming"),
+                ],
             );
             // Choosing one sets FPS, layer e buffer, which stay editable below.
             if profile != was || Profile::parse(&s.profile).is_none() {
@@ -737,24 +832,38 @@ impl App {
             hint(
                 ui,
                 match profile {
-                    Profile::General => "60 fps con la qualità di sempre.",
-                    Profile::Text => "Più nitido, 30 fps, niente layer sotto i 720p. Chi guarda parte con Nitido acceso.",
-                    Profile::Gaming => "60 fps, buffer più corto e encoder più leggero per lasciare la GPU al gioco.",
+                    Profile::General => l.t("60 fps con la qualità di sempre.", "60 fps at the usual quality."),
+                    Profile::Text => l.t(
+                        "Più nitido, 30 fps, niente layer sotto i 720p. Chi guarda parte con Nitido acceso.",
+                        "Sharper, 30 fps, no layers below 720p. Viewers start with Sharpen on.",
+                    ),
+                    Profile::Gaming => l.t(
+                        "60 fps, buffer più corto e encoder più leggero per lasciare la GPU al gioco.",
+                        "60 fps, shorter buffer and lighter encoder to leave the GPU to the game.",
+                    ),
                 },
             );
-            let label = caption(ui, "Bitrate massimo");
+            let label = caption(ui, l.t("Bitrate massimo", "Maximum bitrate"));
             let auto_or_mbps = |v: f64, _| if v < 0.5 { "auto".to_string() } else { format!("{v:.0} Mbps") };
             ui.spacing_mut().slider_width = ui.available_width() - 90.0;
             ui.add(egui::Slider::new(&mut s.max_mbps, 0..=MAX_MBPS).custom_formatter(auto_or_mbps))
-                .on_hover_text("Più alto = immagine più nitida, ma serve più upload (questo valore + circa 6 Mbps).")
+                .on_hover_text(l.t(
+                    "Più alto = immagine più nitida, ma serve più upload (questo valore + circa 6 Mbps).",
+                    "Higher = sharper picture, but it needs more upload (this value + about 6 Mbps).",
+                ))
                 .labelled_by(label);
-            let label = caption(ui, "Buffer anti-scatti");
-            let off_or_ms = |v: f64, _| if v < 0.5 { "spento".to_string() } else { format!("{v:.0} ms") };
+            let label = caption(ui, l.t("Buffer anti-scatti", "Anti-stutter buffer"));
+            let off = l.t("spento", "off");
+            let off_or_ms = move |v: f64, _| if v < 0.5 { off.to_string() } else { format!("{v:.0} ms") };
             ui.add(egui::Slider::new(&mut s.buffer_ms, 0..=MAX_BUFFER_MS).step_by(50.0).custom_formatter(off_or_ms))
-                .on_hover_text("Più alto = video più fluido, ma chi guarda lo vede più in ritardo. Spento = minimo ritardo.")
+                .on_hover_text(l.t(
+                    "Più alto = video più fluido, ma chi guarda lo vede più in ritardo. Spento = minimo ritardo.",
+                    "Higher = smoother video, but viewers see it later. Off = lowest delay.",
+                ))
                 .labelled_by(label);
         });
-        egui::CollapsingHeader::new(RichText::new("Impostazioni avanzate").color(DIM)).id_salt("advanced").show(ui, |ui| {
+        let advanced = egui::CollapsingHeader::new(RichText::new(l.t("Impostazioni avanzate", "Advanced settings")).color(DIM));
+        advanced.id_salt("advanced").show(ui, |ui| {
             card(ui, "", |ui| {
                 egui::Grid::new("numbers").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                     number(ui, "FPS", &mut s.fps, 1..=240);
@@ -763,14 +872,14 @@ impl App {
                     if cfg!(windows) {
                         choice(ui, "Preset NVENC", &mut s.preset, &["auto", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
                     }
-                    number(ui, "Keyframe ogni (s)", &mut s.gop_sec, 1..=10);
+                    number(ui, l.t("Keyframe ogni (s)", "Keyframe every (s)"), &mut s.gop_sec, 1..=10);
                 });
                 text(ui, "Layer (kbps)", &mut s.layers, "source,1080:10000", false);
                 #[cfg(windows)]
                 let bundled = cfg!(feature = "bundle-ffmpeg");
                 #[cfg(target_os = "macos")]
                 let bundled = crate::mac::ffmpeg_bundled();
-                let ffmpeg = if bundled { "ffmpeg (incluso)" } else { "ffmpeg" };
+                let ffmpeg = if bundled { l.t("ffmpeg (incluso)", "ffmpeg (included)") } else { "ffmpeg" };
                 text(ui, ffmpeg, &mut s.ffmpeg, "ffmpeg", false);
             });
         });
@@ -779,36 +888,45 @@ impl App {
     fn audio(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.s;
         let devices = &mut self.devices;
-        card(ui, "Audio di sistema", |ui| {
-            ui.checkbox(&mut s.audio, "Trasmetti l'audio di sistema");
+        let l = s.language;
+        card(ui, l.t("Audio di sistema", "System audio"), |ui| {
+            ui.checkbox(&mut s.audio, l.t("Trasmetti l'audio di sistema", "Stream the system audio"));
             if s.audio {
                 audio_picker(ui, s, devices);
                 // Only the default output can be captured without one program (Windows).
                 if cfg!(windows) && s.audio_device.is_empty() {
-                    ui.checkbox(&mut s.exclude_discord, "Escludi Discord dall'audio").on_hover_text(
+                    let exclude = l.t("Escludi Discord dall'audio", "Leave Discord out of the audio");
+                    ui.checkbox(&mut s.exclude_discord, exclude).on_hover_text(l.t(
                         "Discord resta udibile per te ma non finisce nello stream. Funziona anche se lo apri o lo chiudi mentre trasmetti.",
-                    );
+                        "You still hear Discord, but it stays out of the stream. It works even if you open or close it while live.",
+                    ));
                     if s.exclude_discord {
-                        hint(ui, "Serve Windows 10 (versione 2004) o successivo. Esclude anche i programmi avviati da Discord.");
+                        hint(ui, l.t(
+                            "Serve Windows 10 (versione 2004) o successivo. Esclude anche i programmi avviati da Discord.",
+                            "Needs Windows 10 (version 2004) or later. Programs started by Discord are left out too.",
+                        ));
                     }
                 }
-                volume_slider(ui, "Volume audio di sistema", &mut s.audio_volume);
+                volume_slider(ui, l.t("Volume audio di sistema", "System audio volume"), &mut s.audio_volume);
             }
             if s.audio && s.share_device {
-                ui.checkbox(&mut s.hear, "Ascolta l'ingresso su questo PC");
+                ui.checkbox(&mut s.hear, l.t("Ascolta l'ingresso su questo PC", "Play the input on this PC"));
                 if s.hear && !devices.iter().any(|d| d.input && d.id == s.audio_device) {
-                    hint(ui, "Per sentire il gioco scegli come sorgente l'ingresso della scheda.");
+                    hint(ui, l.t(
+                        "Per sentire il gioco scegli come sorgente l'ingresso della scheda.",
+                        "To hear the game, choose the capture card's input as the source.",
+                    ));
                 }
             }
         });
-        card(ui, "Microfono", |ui| {
-            ui.checkbox(&mut s.mic, "Trasmetti il microfono");
+        card(ui, l.t("Microfono", "Microphone"), |ui| {
+            ui.checkbox(&mut s.mic, l.t("Trasmetti il microfono", "Stream the microphone"));
             if s.mic {
                 mic_picker(ui, s, devices);
-                volume_slider(ui, "Volume microfono", &mut s.mic_volume);
+                volume_slider(ui, l.t("Volume microfono", "Microphone volume"), &mut s.mic_volume);
             }
         });
-        let advanced = egui::CollapsingHeader::new(RichText::new("Impostazioni avanzate").color(DIM));
+        let advanced = egui::CollapsingHeader::new(RichText::new(l.t("Impostazioni avanzate", "Advanced settings")).color(DIM));
         advanced.id_salt("audio_advanced").show(ui, |ui| {
             card(ui, "", |ui| {
                 egui::Grid::new("audio_numbers").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
@@ -821,22 +939,27 @@ impl App {
     /// Which relay to stream to, and the settings as a file to carry elsewhere.
     fn server(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.s;
+        let l = s.language;
         card(ui, "Server", |ui| {
-            text(ui, "URL", &mut s.server, "https://nome:4433", false);
-            text(ui, "Token", &mut s.token, "lo stesso del server", true);
-            text(ui, "Pagina per chi guarda", &mut s.page, "vuoto = stesso indirizzo del server", false);
+            text(ui, "URL", &mut s.server, l.t("https://nome:4433", "https://name:4433"), false);
+            text(ui, "Token", &mut s.token, l.t("lo stesso del server", "the same as the server's"), true);
+            let page = l.t("Pagina per chi guarda", "Page for viewers");
+            text(ui, page, &mut s.page, l.t("vuoto = stesso indirizzo del server", "empty = same address as the server"), false);
         });
         let mut export = None;
-        card(ui, "Configurazione", |ui| {
+        card(ui, l.t("Configurazione", "Configuration"), |ui| {
             let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
             ui.horizontal(|ui| {
-                for (name, save) in [("Esporta…", true), ("Importa…", false)] {
+                for (name, save) in [(l.t("Esporta…", "Export…"), true), (l.t("Importa…", "Import…"), false)] {
                     if ui.add_sized([half, 34.0], egui::Button::new(name).corner_radius(10)).clicked() {
                         export = Some(save);
                     }
                 }
             });
-            hint(ui, "Il file .config contiene passcode e token in chiaro.");
+            hint(ui, l.t(
+                "Il file .config contiene passcode e token in chiaro.",
+                "The .config file holds passcode and token in clear text.",
+            ));
         });
         if let Some(export) = export {
             self.transfer(export);
@@ -845,14 +968,17 @@ impl App {
 
     /// Exports the settings to a file chosen by the user, or imports them from one.
     fn transfer(&mut self, export: bool) {
-        let Some(path) = pick_config(export) else { return };
+        let l = self.s.language;
+        let Some(path) = pick_config(export, l) else { return };
         let done = if export {
-            write(&self.s, &path).map(|()| format!("configurazione esportata in {}", path.display()))
+            let what = l.t("configurazione esportata in", "configuration exported to");
+            write(&self.s, &path).map(|()| format!("{what} {}", path.display()))
         } else {
-            std::fs::read(&path).map_err(Into::into).and_then(|b| imported(&b, &self.s.ffmpeg)).map(|s| {
+            std::fs::read(&path).map_err(Into::into).and_then(|b| imported(&b, &self.s.ffmpeg, l)).map(|s| {
                 self.s = s;
-                let server = Some(trimmed(&self.s.server)).filter(|u| !u.is_empty()).unwrap_or("non impostato");
-                format!("configurazione importata, server {server}")
+                let server = Some(trimmed(&self.s.server)).filter(|u| !u.is_empty());
+                let server = server.unwrap_or(l.t("non impostato", "not set"));
+                format!("{} {server}", l.t("configurazione importata, server", "configuration imported, server"))
             })
         };
         match done {
@@ -864,14 +990,23 @@ impl App {
         }
     }
 
+    /// The screens, as listed in the window.
+    fn screen_names(&self) -> Vec<String> {
+        #[cfg(windows)]
+        return self.screens.clone();
+        #[cfg(target_os = "macos")]
+        return (0..self.screens).map(|i| screen_name(i, self.s.language)).collect();
+    }
+
     /// Name of what is being shared, for display.
-    fn source(&self) -> &str {
+    fn source(&self) -> String {
         if self.s.share_device {
-            self.s.video_name.as_str()
+            self.s.video_name.clone()
         } else if self.s.share_window {
-            self.s.window_title.as_str()
+            self.s.window_title.clone()
         } else {
-            self.screens.get(self.s.monitor).map_or("Schermo", String::as_str)
+            let chosen = self.screen_names().into_iter().nth(self.s.monitor);
+            chosen.unwrap_or_else(|| self.s.language.t("Schermo", "Screen").into())
         }
     }
 
@@ -895,7 +1030,12 @@ impl App {
                 let picture = ui.interact(rect, ui.scope_id().with("preview"), egui::Sense::click());
                 // In full screen the button gets out of the way while the mouse is still.
                 let button = (!self.fullscreen || ui.input(|i| i.pointer.time_since_last_movement()) < 2.0).then(|| {
-                    let name = if self.fullscreen { "Esci (Esc)" } else { "Schermo intero (F)" };
+                    let l = self.s.language;
+                    let name = if self.fullscreen {
+                        l.t("Esci (Esc)", "Exit (Esc)")
+                    } else {
+                        l.t("Schermo intero (F)", "Full screen (F)")
+                    };
                     ui.put(corner(rect.max.x - 164.0), egui::Button::new(name).fill(BG).corner_radius(10))
                 });
                 // F typed in a field is just a letter.
@@ -906,7 +1046,8 @@ impl App {
                     || picture.double_clicked()
                     || button.is_some_and(|b| b.clicked());
                 if !self.fullscreen {
-                    let hide = egui::Button::new("Nascondi anteprima").fill(BG).corner_radius(10);
+                    let hide = self.s.language.t("Nascondi anteprima", "Hide preview");
+                    let hide = egui::Button::new(hide).fill(BG).corner_radius(10);
                     if ui.put(corner(rect.min.x + 14.0), hide).clicked() {
                         self.s.show_preview = false;
                     }
@@ -922,7 +1063,12 @@ impl App {
             let on_air = connected(log.iter());
             let sending = if on_air { uploading(&log) } else { Vec::new() };
             drop(log);
-            let (color, label) = if on_air { (LIVE, "IN DIRETTA") } else { (TEXT, "CONNESSIONE…") };
+            let l = self.s.language;
+            let (color, label) = if on_air {
+                (LIVE, l.t("IN DIRETTA", "LIVE"))
+            } else {
+                (TEXT, l.t("CONNESSIONE…", "CONNECTING…"))
+            };
             // The state, then one badge for each quality being sent.
             let qualities = sending.into_iter().map(|q| (BG, TEXT, q));
             let p = ui.painter();
@@ -948,13 +1094,15 @@ impl App {
     /// The link to watch the room, and quick ways to send it around.
     fn share(&mut self, ui: &mut egui::Ui) {
         let link = self.s.link();
+        let l = self.s.language;
         // The words that go with the link; the passcode only if asked.
-        let mut note = "Guardami in diretta su Lynx".to_string();
+        let mut note = l.t("Guardami in diretta su Lynx", "Watch me live on Lynx").to_string();
         if self.share_password && !self.s.password.is_empty() {
             note += &format!(" (passcode: {})", self.s.password);
         }
-        card(ui, "Condividi", |ui| {
-            let shown = link.as_deref().unwrap_or("Completa stanza e server per avere il link");
+        card(ui, l.t("Condividi", "Share"), |ui| {
+            let missing = l.t("Completa stanza e server per avere il link", "Fill in room and server to get the link");
+            let shown = link.as_deref().unwrap_or(missing);
             egui::Frame::new().fill(FIELD).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let color = if link.is_some() { TEXT } else { DIM };
@@ -966,7 +1114,8 @@ impl App {
             }
             let Some(link) = link else { return };
             let full = vec2(ui.available_width(), 38.0);
-            let copy = egui::Button::new(RichText::new(if fresh { "Copiato" } else { "Copia link" }).font(semibold(14.0)));
+            let copy = if fresh { l.t("Copiato", "Copied") } else { l.t("Copia link", "Copy link") };
+            let copy = egui::Button::new(RichText::new(copy).font(semibold(14.0)));
             if ui.add_sized(full, copy.corner_radius(10)).clicked() {
                 ui.ctx().copy_text(link.clone());
                 self.copied = Some(Instant::now());
@@ -981,19 +1130,24 @@ impl App {
                 };
                 open(ui, "WhatsApp", format!("https://wa.me/?text={wa}"));
                 open(ui, "Telegram", format!("https://t.me/share/url?url={}&text={tg}", url_encode(&link)));
-                open(ui, "Apri", link.clone());
+                open(ui, l.t("Apri", "Open"), link.clone());
             });
             if !self.s.password.is_empty() {
-                ui.checkbox(&mut self.share_password, "Includi il passcode nel messaggio");
+                ui.checkbox(&mut self.share_password, l.t("Includi il passcode nel messaggio", "Put the passcode in the message"));
             }
         });
     }
 
     /// What the right-hand panel shows while streaming.
     fn live(&mut self, ui: &mut egui::Ui) {
-        card(ui, "Stanza", |ui| {
+        let l = self.s.language;
+        card(ui, l.t("Stanza", "Room"), |ui| {
             ui.label(RichText::new(self.s.room.trim()).font(semibold(20.0)));
-            let access = if self.s.password.is_empty() { "Stanza aperta" } else { "Protetta da passcode" };
+            let access = if self.s.password.is_empty() {
+                l.t("Stanza aperta", "Open room")
+            } else {
+                l.t("Protetta da passcode", "Passcode protected")
+            };
             hint(ui, &format!("{access} · {}", self.source()));
         });
         self.share(ui);
@@ -1001,30 +1155,40 @@ impl App {
         let on_air = self.started.map_or(String::new(), |t| clock(t.elapsed()));
         let s = &self.s;
         let bitrate = if s.max_mbps == 0 { "auto".to_string() } else { format!("{} Mbps", s.max_mbps.min(MAX_MBPS)) };
-        let buffer = if s.buffer_ms == 0 { "spento".to_string() } else { format!("{} ms", s.buffer_ms.min(MAX_BUFFER_MS)) };
+        let off = || l.t("spento", "off").to_string();
+        let buffer = if s.buffer_ms == 0 { off() } else { format!("{} ms", s.buffer_ms.min(MAX_BUFFER_MS)) };
         let audio = if !s.audio {
-            "spento".to_string()
+            off()
         } else if s.audio_device.is_empty() {
-            if cfg!(windows) { "predefinita di Windows" } else { "predefinita del Mac" }.to_string()
+            if cfg!(windows) {
+                l.t("predefinita di Windows", "Windows default")
+            } else {
+                l.t("predefinita del Mac", "Mac default")
+            }
+            .to_string()
         } else {
             s.audio_name.clone()
         };
         let mic = if !s.mic {
-            "spento".to_string()
+            off()
         } else if s.mic_device.is_empty() {
-            DEFAULT_MIC.to_lowercase()
+            match l {
+                Lingua::It => default_mic(l).to_lowercase(),
+                Lingua::En => default_mic(l).to_string(),
+            }
         } else {
             s.mic_name.clone()
         };
+        let yes_no = |yes: bool| if yes { l.t("sì", "yes") } else { "no" }.to_string();
         let rows = [
-            ("In onda da", on_air),
+            (l.t("In onda da", "On air for"), on_air),
             ("Video", format!("{} fps · {}", s.fps, s.codec.to_uppercase())),
-            ("Bitrate massimo", bitrate),
-            ("Buffer anti-scatti", buffer),
-            ("Audio di sistema", audio),
-            ("Microfono", mic),
-            ("In lista pubblica", if s.listed { "sì" } else { "no" }.to_string()),
-            ("Disegni degli spettatori", if s.annotations { "sì" } else { "no" }.to_string()),
+            (l.t("Bitrate massimo", "Maximum bitrate"), bitrate),
+            (l.t("Buffer anti-scatti", "Anti-stutter buffer"), buffer),
+            (l.t("Audio di sistema", "System audio"), audio),
+            (l.t("Microfono", "Microphone"), mic),
+            (l.t("In lista pubblica", "Publicly listed"), yes_no(s.listed)),
+            (l.t("Disegni degli spettatori", "Viewers' drawings"), yes_no(s.annotations)),
         ];
         card(ui, "Stream", |ui| {
             egui::Grid::new("stats").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
@@ -1044,10 +1208,11 @@ impl App {
             return;
         }
         let mut changed = Vec::new();
-        card(ui, "Volumi", |ui| {
+        let l = s.language;
+        card(ui, l.t("Volumi", "Volumes"), |ui| {
             let tracks = [
-                (AUDIO_SYSTEM, s.audio, "Audio di sistema", &mut s.audio_volume),
-                (AUDIO_MIC, s.mic, "Microfono", &mut s.mic_volume),
+                (AUDIO_SYSTEM, s.audio, l.t("Audio di sistema", "System audio"), &mut s.audio_volume),
+                (AUDIO_MIC, s.mic, l.t("Microfono", "Microphone"), &mut s.mic_volume),
             ];
             for (track, on, name, volume) in tracks {
                 if on && volume_slider(ui, name, volume) {
@@ -1066,23 +1231,24 @@ impl App {
     /// The preview area when there is no picture: why, and what to do about it.
     fn no_picture(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let live = self.child.is_some();
+        let l = self.s.language;
         // The preview that stopped by itself says why in its last message.
         let failure = self.idle.as_ref().filter(|i| !live && i.child.is_none() && self.s.show_preview);
-        let failure = failure.map(|i| explain(&i.log.lock().unwrap()));
+        let failure = failure.map(|i| explain(&i.log.lock().unwrap(), l));
         let starting = !live && self.idle.as_ref().is_some_and(|i| i.child.is_some());
         let title = if failure.is_some() {
-            "Anteprima non disponibile"
+            l.t("Anteprima non disponibile", "Preview not available")
         } else if live && self.previewing && self.s.show_preview {
-            "In attesa dell'immagine…"
+            l.t("In attesa dell'immagine…", "Waiting for the picture…")
         } else if live {
-            "Stai trasmettendo"
+            l.t("Stai trasmettendo", "You are live")
         } else if starting {
-            "Preparo l'anteprima…"
+            l.t("Preparo l'anteprima…", "Preparing the preview…")
         } else {
-            "Pronto per andare in diretta"
+            l.t("Pronto per andare in diretta", "Ready to go live")
         };
         let center = rect.center();
-        let detail = self.source().to_string();
+        let detail = self.source();
         let p = ui.painter();
         p.rect_filled(rect, 14, SURFACE);
         p.text(center - vec2(0.0, 12.0), Align2::CENTER_CENTER, title, semibold(22.0), TEXT);
@@ -1091,15 +1257,18 @@ impl App {
         if let Some(why) = failure {
             let space = Rect::from_center_size(center + vec2(0.0, 118.0), vec2(rect.width() * 0.8, 70.0));
             ui.put(space, egui::Label::new(RichText::new(why).small().color(DIM)).wrap());
-            if ui.put(button, egui::Button::new("Riprova").corner_radius(10)).clicked() {
+            if ui.put(button, egui::Button::new(l.t("Riprova", "Try again")).corner_radius(10)).clicked() {
                 self.idle = None; // started again at the next frame
             }
         } else if live && !self.previewing {
-            let note = "Anteprima spenta in questa diretta: tornerà alla prossima.";
+            let note = l.t(
+                "Anteprima spenta in questa diretta: tornerà alla prossima.",
+                "Preview off for this stream: it will be back on the next one.",
+            );
             let at = center + vec2(0.0, 44.0);
             ui.painter().text(at, Align2::CENTER_CENTER, note, FontId::proportional(12.0), DIM);
         } else if !self.s.show_preview
-            && ui.put(button, egui::Button::new("Mostra anteprima").corner_radius(10)).clicked()
+            && ui.put(button, egui::Button::new(l.t("Mostra anteprima", "Show preview")).corner_radius(10)).clicked()
         {
             self.s.show_preview = true;
         }
@@ -1123,7 +1292,12 @@ impl App {
 
     /// The button that shows and hides the messages; its icon turns red after a failure.
     fn messages_button(&mut self, ui: &mut egui::Ui) {
-        let name = if self.show_log { "Nascondi messaggi" } else { "Mostra messaggi" };
+        let l = self.s.language;
+        let name = if self.show_log {
+            l.t("Nascondi messaggi", "Hide messages")
+        } else {
+            l.t("Mostra messaggi", "Show messages")
+        };
         let button = ui.add_sized([56.0, 56.0], egui::Button::new("").selected(self.show_log).corner_radius(12));
         let color = if self.alert { ERROR } else if self.show_log { TEXT } else { DIM };
         message_icon(ui.painter(), button.rect.center(), color);
@@ -1138,6 +1312,7 @@ impl App {
     /// live or stop.
     fn footer(&mut self, ui: &mut egui::Ui) {
         self.messages(ui);
+        let l = self.s.language;
         let problem = if self.child.is_none() { self.s.problem() } else { None };
         if let Some((section, what)) = problem {
             let text = RichText::new(what).small().color(DIM);
@@ -1150,12 +1325,14 @@ impl App {
             self.messages_button(ui);
             let size = vec2(ui.available_width(), 56.0);
             if let Some(c) = &mut self.child {
-                let stop = egui::Button::new(RichText::new("Termina la diretta").font(semibold(14.0)).color(ERROR));
+                let stop = RichText::new(l.t("Termina la diretta", "End the stream")).font(semibold(14.0)).color(ERROR);
+                let stop = egui::Button::new(stop);
                 if ui.add_sized(size, stop.corner_radius(12)).clicked() {
                     drop(c.stdin.take());
                 }
             } else {
-                let start = egui::Button::new(RichText::new("Vai in diretta").font(semibold(14.0)).color(BG)).fill(LIVE);
+                let start = RichText::new(l.t("Vai in diretta", "Go live")).font(semibold(14.0)).color(BG);
+                let start = egui::Button::new(start).fill(LIVE);
                 let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(12)));
                 if enabled.inner.clicked()
                     && let Err(e) = self.start(ui.ctx())
@@ -1193,9 +1370,11 @@ fn message_icon(p: &egui::Painter, center: egui::Pos2, color: Color32) {
     }
 }
 
+#[cfg(windows)]
 fn window_picker(ui: &mut egui::Ui, s: &mut Settings) {
-    let label = caption(ui, "Finestra");
-    let chosen = if s.hwnd == 0 { "scegli…".to_string() } else { s.window_title.clone() };
+    let l = s.language;
+    let label = caption(ui, l.t("Finestra", "Window"));
+    let chosen = if s.hwnd == 0 { l.t("scegli…", "choose…").to_string() } else { s.window_title.clone() };
     egui::ComboBox::from_id_salt("window")
         .selected_text(chosen)
         .width(ui.available_width())
@@ -1210,7 +1389,10 @@ fn window_picker(ui: &mut egui::Ui, s: &mut Settings) {
             }
         })
         .response
-        .on_hover_text("Le finestre ridotte a icona non compaiono. Se la riduci durante lo stream, l'immagine si ferma.")
+        .on_hover_text(l.t(
+            "Le finestre ridotte a icona non compaiono. Se la riduci durante lo stream, l'immagine si ferma.",
+            "Minimized windows are not listed. If you minimize it while live, the picture freezes.",
+        ))
         .labelled_by(label);
 }
 
@@ -1244,21 +1426,22 @@ impl Videos {
 
 #[cfg(windows)]
 fn video_picker(ui: &mut egui::Ui, s: &mut Settings, videos: &Videos) {
-    let label = caption(ui, "Dispositivo");
-    let chosen = if s.video_device.is_empty() { "scegli…".to_string() } else { s.video_name.clone() };
+    let l = s.language;
+    let label = caption(ui, l.t("Dispositivo", "Device"));
+    let chosen = if s.video_device.is_empty() { l.t("scegli…", "choose…").to_string() } else { s.video_name.clone() };
     let menu = egui::ComboBox::from_id_salt("video")
         .selected_text(chosen)
         .width(ui.available_width())
         .truncate()
         .show_ui(ui, |ui| match &videos.0.lock().unwrap().found {
             None => {
-                ui.label("ricerca in corso…");
+                ui.label(l.t("ricerca in corso…", "searching…"));
             }
             Some(Err(e)) => {
                 ui.label(e);
             }
             Some(Ok(found)) if found.is_empty() => {
-                ui.label("nessun dispositivo video");
+                ui.label(l.t("nessun dispositivo video", "no video device"));
             }
             Some(Ok(found)) => {
                 for (id, name) in found {
@@ -1270,7 +1453,10 @@ fn video_picker(ui: &mut egui::Ui, s: &mut Settings, videos: &Videos) {
             }
         })
         .response
-        .on_hover_text("Webcam, scheda di acquisizione o videocamera virtuale. Per il suo audio scegli la sorgente audio.")
+        .on_hover_text(l.t(
+            "Webcam, scheda di acquisizione o videocamera virtuale. Per il suo audio scegli la sorgente audio.",
+            "Webcam, capture card or virtual camera. For its sound, choose the audio source.",
+        ))
         .labelled_by(label);
     // After the menu, which holds the list's lock while it draws.
     if menu.clicked() {
@@ -1278,21 +1464,38 @@ fn video_picker(ui: &mut egui::Ui, s: &mut Settings, videos: &Videos) {
     }
 }
 
-fn device_label(d: &AudioDevice) -> String {
-    format!("{} · {}", if d.input { "Ingresso" } else { "Uscita" }, d.name)
+/// Name of a screen of a Mac, the main one first.
+#[cfg(target_os = "macos")]
+fn screen_name(i: usize, l: Lingua) -> String {
+    match i {
+        0 => l.t("Schermo principale", "Main screen").into(),
+        _ => format!("{} {}", l.t("Schermo", "Screen"), i + 1),
+    }
+}
+
+fn device_label(d: &AudioDevice, l: Lingua) -> String {
+    format!("{} · {}", if d.input { l.t("Ingresso", "Input") } else { l.t("Uscita", "Output") }, d.name)
 }
 
 /// Source of the system sound: any device, since a capture card's sound comes in as a recording one.
 fn audio_picker(ui: &mut egui::Ui, s: &mut Settings, devices: &mut Vec<AudioDevice>) {
-    let hover = "Uscita: tutto ciò che si sente da quel dispositivo. Ingresso: per esempio una scheda di acquisizione.";
+    let l = s.language;
+    let hover = l.t(
+        "Uscita: tutto ciò che si sente da quel dispositivo. Ingresso: per esempio una scheda di acquisizione.",
+        "Output: everything heard from that device. Input: a capture card, for example.",
+    );
     let chosen = (&mut s.audio_device, &mut s.audio_name);
-    device_menu(ui, "audio", chosen, DEFAULT_AUDIO, false, devices).on_hover_text(hover);
+    device_menu(ui, "audio", chosen, l, false, devices).on_hover_text(hover);
 }
 
 fn mic_picker(ui: &mut egui::Ui, s: &mut Settings, devices: &mut Vec<AudioDevice>) {
-    let hover = "Si aggiunge all'audio di sistema, con un volume suo. Usa le cuffie per evitare l'eco.";
+    let l = s.language;
+    let hover = l.t(
+        "Si aggiunge all'audio di sistema, con un volume suo. Usa le cuffie per evitare l'eco.",
+        "Added to the system audio, with its own volume. Use headphones to avoid echo.",
+    );
     let chosen = (&mut s.mic_device, &mut s.mic_name);
-    device_menu(ui, "mic", chosen, DEFAULT_MIC, true, devices).on_hover_text(hover);
+    device_menu(ui, "mic", chosen, l, true, devices).on_hover_text(hover);
 }
 
 /// Drop-down of audio devices writing the chosen (id, name), both empty = the default one.
@@ -1300,18 +1503,21 @@ fn device_menu(
     ui: &mut egui::Ui,
     salt: &str,
     (id, name): (&mut String, &mut String),
-    default: &str,
+    l: Lingua,
     recording_only: bool,
     devices: &mut Vec<AudioDevice>,
 ) -> egui::Response {
+    // A menu of recording devices only is the microphone's.
+    let default = if recording_only { default_mic(l) } else { default_audio(l) };
     let listed = |d: &&AudioDevice| d.input || !recording_only;
     let chosen = if id.is_empty() {
         default.to_string()
     } else {
         let found = devices.iter().filter(listed).find(|d| d.id == *id);
-        found.map_or_else(|| format!("{name} (non collegata)"), device_label)
+        let missing = || format!("{name} ({})", l.t("non collegata", "not connected"));
+        found.map_or_else(missing, |d| device_label(d, l))
     };
-    let label = caption(ui, "Sorgente");
+    let label = caption(ui, l.t("Sorgente", "Source"));
     let menu = egui::ComboBox::from_id_salt(salt)
         .selected_text(chosen)
         .width(ui.available_width())
@@ -1322,7 +1528,7 @@ fn device_menu(
                 name.clear();
             }
             for d in devices.iter().filter(listed) {
-                if ui.selectable_label(*id == d.id, device_label(d)).clicked() {
+                if ui.selectable_label(*id == d.id, device_label(d, l)).clicked() {
                     id.clone_from(&d.id);
                     name.clone_from(&d.name);
                 }
@@ -1417,7 +1623,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         if let Some(c) = &mut self.child {
             if let Ok(Some(status)) = c.try_wait() {
-                push(&self.log, format!("streamer fermato ({status})"));
+                push(&self.log, format!("{} ({status})", self.s.language.t("streamer fermato", "streamer stopped")));
                 self.alert |= !status.success(); // a failure explains itself there
                 self.child = None;
                 self.started = None;
@@ -1452,10 +1658,25 @@ impl eframe::App for App {
                 }
                 ui.label(RichText::new("Lynx Studio").font(semibold(24.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // The language, in its own names so that it can be found from either one.
+                    let languages = [(Lingua::It, "Italiano"), (Lingua::En, "English")];
+                    ui.allocate_ui_with_layout(vec2(180.0, 36.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        let was = self.s.language;
+                        segmented(ui, &mut self.s.language, &languages);
+                        // Saved at once: a window that is killed keeps the choice.
+                        if self.s.language != was
+                            && let Err(e) = save(&self.s)
+                        {
+                            let what = self.s.language.t("impostazioni non salvate", "settings not saved");
+                            push(&self.log, format!("{what}: {e:#}"));
+                        }
+                    });
+                    ui.add_space(12.0);
+                    let l = self.s.language;
                     let (color, state) = match &self.child {
-                        None => (DIM, "Non in onda"),
-                        Some(_) if connected(self.log.lock().unwrap().iter()) => (LIVE, "In diretta"),
-                        Some(_) => (TEXT, "Connessione…"),
+                        None => (DIM, l.t("Non in onda", "Off air")),
+                        Some(_) if connected(self.log.lock().unwrap().iter()) => (LIVE, l.t("In diretta", "Live")),
+                        Some(_) => (TEXT, l.t("Connessione…", "Connecting…")),
                     };
                     ui.label(RichText::new(state).color(color));
                     let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
@@ -1469,10 +1690,11 @@ impl eframe::App for App {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
                 let live = self.child.is_some();
                 if !live {
-                    segmented(ui, &mut self.section, &SECTIONS);
+                    segmented(ui, &mut self.section, &sections(self.s.language));
                     ui.add_space(4.0);
                 }
-                let area = if live { None } else { Some(SECTIONS.iter().position(|s| s.0 == self.section)) };
+                let all = sections(self.s.language);
+                let area = if live { None } else { Some(all.iter().position(|s| s.0 == self.section)) };
                 egui::ScrollArea::vertical().id_salt(("side", area)).auto_shrink(false).show(ui, |ui| {
                     // Room for the scroll bar, so it never covers the cards.
                     ui.set_max_width(ui.available_width() - 8.0);
@@ -1587,7 +1809,7 @@ fn style(ctx: &egui::Context) {
 }
 
 fn icon() -> Result<egui::IconData> {
-    eframe::icon_data::from_png_bytes(ICON).context("icona non leggibile")
+    eframe::icon_data::from_png_bytes(ICON).context("unreadable icon")
 }
 
 fn window() -> Result<()> {
@@ -1600,7 +1822,7 @@ fn window() -> Result<()> {
     #[cfg(windows)]
     let screens = crate::app::monitors().iter().enumerate().map(|(i, m)| format!("[{i}] {m}")).collect();
     #[cfg(target_os = "macos")]
-    let screens = crate::mac::screen_names();
+    let screens = crate::mac::screen_count();
     let devices = crate::app::audio_devices();
     // Without a server nothing can start: open there.
     let unset = trimmed(&s.server).is_empty() || s.token.trim().is_empty();
@@ -1652,14 +1874,21 @@ fn window() -> Result<()> {
     .map_err(|e| anyhow!("{e}"))
 }
 
+/// The saved language, for the messages shown when there is no window.
+fn saved_language() -> Lingua {
+    let saved = settings_path().and_then(|p| std::fs::read(p).ok());
+    saved.and_then(|b| serde_json::from_slice::<Settings>(&b).ok()).map_or_else(Lingua::default, |s| s.language)
+}
+
 pub fn run() -> Result<()> {
     let r = window();
     if let Err(e) = &r {
         // Keep a double-clicked console open long enough to read why.
-        eprintln!("finestra non disponibile: {e:#}");
+        let l = saved_language();
+        eprintln!("{}: {e:#}", l.t("finestra non disponibile", "window not available"));
         #[cfg(windows)]
         {
-            eprintln!("Premi Invio per chiudere.");
+            eprintln!("{}", l.t("Premi Invio per chiudere.", "Press Enter to close."));
             let _ = std::io::stdin().read_line(&mut String::new());
         }
     }
@@ -1679,7 +1908,7 @@ mod tests {
     #[test]
     fn settings_from_another_system_are_adapted() {
         let json = r#"{"room":"r","codec":"x","encoder":"y","share_device":true,"video_device":"d"}"#;
-        let s = imported(json.as_bytes(), "ffmpeg").unwrap();
+        let s = imported(json.as_bytes(), "ffmpeg", Lingua::It).unwrap();
         assert_eq!((s.codec.as_str(), s.encoder.as_str()), (CODECS[0], ENCODERS[0]));
         assert_eq!(s.share_device, cfg!(windows), "a Mac shares screens only");
         let c = Settings { room: "r".into(), ..ready() }.command(Path::new("x"));
@@ -1803,9 +2032,11 @@ mod tests {
 
     #[test]
     fn a_stopped_preview_says_why() {
-        let log = |lines: &[&str]| explain(&lines.iter().map(|l| l.to_string()).collect());
+        let log = |lines: &[&str]| explain(&lines.iter().map(|l| l.to_string()).collect(), Lingua::It);
         assert_eq!(log(&["Error: starting ffmpeg", "", "Caused by:", "    not found"]), "Error: starting ffmpeg Caused by: not found");
         assert!(log(&["Error: screen recording is not allowed: x"]).starts_with("Consenti a Lynx Studio"));
+        let blocked = ["Error: screen recording is not allowed: x".to_string()].into();
+        assert!(explain(&blocked, Lingua::En).starts_with("Allow Lynx Studio"));
         assert_eq!(log(&[]), "");
     }
 
@@ -1881,11 +2112,12 @@ mod tests {
         let s = Settings { room: "r".into(), token: "t".into(), fps: 30, ffmpeg: "evil.exe".into(), ..Default::default() };
         write(&s, &path).unwrap();
         write(&s, &path).unwrap(); // overwriting works too
-        let back = imported(&std::fs::read(&path).unwrap(), "ffmpeg").unwrap();
+        let back = imported(&std::fs::read(&path).unwrap(), "ffmpeg", Lingua::En).unwrap();
+        assert_eq!(back.language, Lingua::En, "the file does not choose the language");
         std::fs::remove_file(path).unwrap();
         assert_eq!((back.room.as_str(), back.token.as_str(), back.fps, back.ffmpeg.as_str()), ("r", "t", 30, "ffmpeg"));
         for bad in ["", "{}", "[1]", r#"{"name":"x"}"#, r#"{"room":1}"#] {
-            assert!(imported(bad.as_bytes(), "ffmpeg").is_err(), "{bad}");
+            assert!(imported(bad.as_bytes(), "ffmpeg", Lingua::It).is_err(), "{bad}");
         }
     }
 
@@ -1894,6 +2126,18 @@ mod tests {
         assert!(Settings::default().problem().is_some());
         let s = Settings { room: "no spaces".into(), ..Default::default() };
         assert!(s.problem().is_some());
+    }
+
+    #[test]
+    fn the_language_is_saved_and_italian_unless_chosen() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().language;
+        assert_eq!(read("{}"), Lingua::It, "files written before there was a choice");
+        assert_eq!(read(r#"{"language":"en"}"#), Lingua::En);
+        assert_eq!(read(r#"{"language":"xx"}"#), Lingua::It, "an unknown one does not lose the other settings");
+        let saved = serde_json::to_string(&Settings { language: Lingua::En, ..ready() }).unwrap();
+        assert_eq!(read(&saved), Lingua::En);
+        let en = Settings { language: Lingua::En, ..Default::default() };
+        assert!(en.problem().unwrap().1.starts_with("Room:"));
     }
 
     #[test]

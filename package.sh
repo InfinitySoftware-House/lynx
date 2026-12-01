@@ -14,6 +14,12 @@ for need in "-encoders h264_videotoolbox" "-encoders libopus" "-devices avfounda
     list=$("$ffmpeg" -hide_banner "${need% *}" 2>/dev/null)
     grep -q "${need#* }" <<<"$list" || { echo "$ffmpeg has no ${need#* }" >&2; exit 1; }
 done
+# The app hands this ffmpeg to others, with the GPL's text: a build nobody may redistribute stops here.
+license=$("$ffmpeg" -hide_banner -L 2>/dev/null)
+if grep -qi 'nonfree\|unredistributable' <<<"$license"; then
+    echo "$ffmpeg may not be redistributed (nonfree build)" >&2
+    exit 1
+fi
 
 cargo build --profile dist --bin lynx-stream
 
@@ -24,7 +30,10 @@ bin="$app/Contents/MacOS"
 helpers="$app/Contents/Helpers"
 lib="$app/Contents/Frameworks"
 rm -rf "$app"
-mkdir -p "$bin" "$helpers" "$lib" "$app/Contents/Resources"
+licenses="$app/Contents/Resources/Licenses"
+mkdir -p "$bin" "$helpers" "$lib" "$licenses"
+# Where every file taken from outside the project came from, to say where its source is.
+origins=("$(realpath "$ffmpeg")")
 cp target/dist/lynx-stream "$bin/"
 cp -L "$ffmpeg" "$helpers/ffmpeg"
 chmod u+w "$helpers/ffmpeg"
@@ -55,6 +64,7 @@ embed() {
         if [ ! -f "$lib/$name" ]; then
             # The real file's folder is what its own relative references start from.
             src=$(realpath "$src")
+            origins+=("$src")
             cp "$src" "$lib/$name"
             chmod u+w "$lib/$name"
             install_name_tool -id "@loader_path/$name" "$lib/$name" 2>/dev/null
@@ -77,6 +87,42 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Lynx.icns"
 rm -rf "$(dirname "$icons")"
+
+# The GPL's text, and a note on the ffmpeg inside and where its source is.
+cp macos/GPL-3.0.txt "$licenses/ffmpeg-GPL-3.0.txt"
+note="$licenses/ffmpeg-SOURCE.txt"
+{
+    echo "Lynx Studio includes ffmpeg (Contents/Helpers/ffmpeg) and the libraries it needs"
+    echo "(Contents/Frameworks). They are separate programs from Lynx Studio, under their own licenses."
+    echo "The text of the GNU General Public License version 3 is in ffmpeg-GPL-3.0.txt, here."
+    echo
+    echo "Source code of ffmpeg: https://ffmpeg.org/download.html (every release: https://ffmpeg.org/releases/)"
+    echo
+    echo "--- ffmpeg -L ---"
+    echo "$license"
+    echo
+    echo "--- ffmpeg -version (version and build configuration) ---"
+    "$ffmpeg" -hide_banner -version
+    echo
+    echo "--- Homebrew packages these files come from, with the source each was built from ---"
+    echo "The recipes in homebrew-recipes/ list the patches and the build steps."
+} >"$note"
+# A Homebrew file is in <prefix>/Cellar/<name>/<version>/, beside the recipe it was built with.
+for keg in $(printf '%s\n' "${origins[@]}" | sed -nE 's|^(.*/Cellar/[^/]+/[^/]+)/.*|\1|p' | sort -u); do
+    name=$(basename "$(dirname "$keg")")
+    recipe="$keg/.brew/$name.rb"
+    source=
+    if [ -f "$recipe" ]; then
+        mkdir -p "$licenses/homebrew-recipes"
+        cp "$recipe" "$licenses/homebrew-recipes/"
+        # The first address in a recipe is the stable release's, at the top level or in its block.
+        source=$(awk -F'"' '/^ +url "/ { print $2; exit }' "$recipe")
+    fi
+    echo "$name $(basename "$keg")  ${source:-(no source address found)}" >>"$note"
+done
+if ! grep -q '/Cellar/' <<<"${origins[0]}"; then
+    echo "ffmpeg was taken from outside Homebrew: ${origins[0]##*/}, see the version above." >>"$note"
+fi
 
 sed -e "s/@VERSION@/$version/" -e "s/@MINOS@/$minos/" macos/Info.plist >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"

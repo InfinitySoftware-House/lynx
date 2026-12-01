@@ -164,7 +164,8 @@ Poi, nelle altre sezioni:
    `h264`.
 
 Premi **Vai in diretta**. Lo stato in alto diventa **In diretta** quando il relay accetta la
-connessione.
+connessione. La finestra è in italiano; per l'inglese scegli **English** in alto a destra (la scelta
+viene ricordata).
 
 La finestra mostra ciò che stai per mandare e, in diretta, ciò che mandi. **Nascondi
 anteprima** (o la spunta in **Video**) la nasconde; se è nascosta quando vai in diretta non

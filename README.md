@@ -16,7 +16,8 @@ server.
 [browser]      WebCodecs (hardware decode) → canvas, AudioDecoder → WebAudio
 ```
 
-The streaming app, **Lynx Studio**, and the viewer page are currently in Italian.
+The streaming app, **Lynx Studio**, is in Italian (default) or English: choose at the top right of its
+window.
 
 ## Why it copes with bad networks
 
@@ -156,7 +157,8 @@ up as in step 5. Two limits when you give it to others:
   and asks again for the permissions after every new build. `SIGN_IDENTITY="Developer ID
   Application: …" ./package.sh` signs it with your certificate; the script does not notarize.
 
-As on Windows, the bundled ffmpeg is **GPLv3**.
+As on Windows, the bundled ffmpeg is **GPLv3**. `package.sh` puts the license text and a note on
+the version and its sources in `Lynx Studio.app/Contents/Resources/Licenses`.
 
 The first stream asks for **screen recording** permission (System Settings > Privacy &
 Security): grant it, then quit and reopen the app. macOS also asks before recording the system
@@ -171,7 +173,7 @@ the permissions then belong to your terminal.
 
 Open `lynx-studio.exe`. In the **Server** section set the URL (`https://stream.example.com:443`)
 and the token; leave the viewer page empty unless you use nginx. Choose a room name (and ideally a
-passcode), the video source and the audio, then press **Vai in diretta** (go live). Share the link,
+passcode), the video source and the audio, then press **Vai in diretta** (**Go live** in English). Share the link,
 for example `https://stream.example.com:443/?room=myroom`.
 
 **Audio di sistema** is what the computer plays (or another device, such as a capture card).
