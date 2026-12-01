@@ -34,18 +34,35 @@
 </header>
 
 <main>
-  <div class="hero wrap">
-    <div class="top">
+  <div class="hero">
+    <div class="wrap top">
       <div>
-        <span class="mono rv" style="color:var(--dim)">Self-hosted · <svg class="os sm" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.4 10.2 4.4v6.9H3zM11.2 4.3 21 3v8.3h-9.8zM3 12.4h7.2v6.9L3 18.3zM11.2 12.4H21V21l-9.8-1.3z"/></svg>Windows e <svg class="os sm" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Mac</span>
+        <span class="mono eyebrow rv">Self-hosted · <svg class="os sm" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.4 10.2 4.4v6.9H3zM11.2 4.3 21 3v8.3h-9.8zM3 12.4h7.2v6.9L3 18.3zM11.2 12.4H21V21l-9.8-1.3z"/></svg>Windows e <svg class="os sm" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Mac</span>
         <h1 class="rv" style="--d:.05s">Il tuo schermo, <span class="hl">nitido</span> per chi guarda.</h1>
-      </div>
-      <div class="side rv" style="--d:.2s">
-        <p>{{NAME}} trasmette schermo e finestre dal tuo computer a chi vuoi, passando da un server tuo. Nessun account per chi guarda: apre un link nel browser.</p>
-        <div class="cta">
-          <a class="btn solid" href="#scarica">Scarica {{STUDIO}}</a>
+        <div class="side rv" style="--d:.12s">
+          <p>{{NAME}} trasmette schermo e finestre dal tuo computer a chi vuoi, passando da un server tuo. Nessun account per chi guarda: apre un link nel browser.</p>
+          <div class="cta">
+            <a class="btn solid" href="#scarica">Scarica {{STUDIO}}</a>
+            <a class="btn" href="#come">Come funziona</a>
+          </div>
+          <p class="meta">Completamente open source, con licenza MIT. Gratuito.</p>
         </div>
-        <p class="meta">Completamente open source, con licenza MIT. Gratuito.</p>
+      </div>
+      <div class="shot rv" style="--d:.2s" aria-hidden="true">
+        <div class="bar"><i></i><i></i><i></i><span>tuo-server.example/watch?room=demo</span></div>
+        <div class="screen">
+          <b class="live">In diretta</b>
+<pre>fn sum(values: &amp;[u32]) -&gt; u32 {
+    values.iter().sum()
+}
+
+fn main() {
+    let sizes = [720, 1080, 1440];
+    println!("{}", sum(&amp;sizes));
+}</pre>
+          <div class="win"><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="ctl"><span>Audio</span><i></i><b>Nitido</b></div>
       </div>
     </div>
     <a class="cue mono" href="#perche" aria-label="Scorri"><span>Scorri</span><i></i></a>
