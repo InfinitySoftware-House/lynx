@@ -636,14 +636,16 @@ mod app {
         /// --layers and --buffer-ms; whatever you pass yourself wins.
         #[arg(long, value_parser = Profile::NAMES, default_value = Profile::NAMES[0])]
         profile: String,
-        #[arg(long, default_value_t = 60)]
+        /// 120 and 240 only make sense with a fast encoder and a matching monitor.
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=240))]
         fps: u32,
         /// Simulcast layers, best first: `source[:kbps]` then `height:kbps` entries.
         /// Layers not smaller than the source are skipped.
         #[arg(long, default_value = DEFAULT_LAYERS)]
         layers: String,
         /// Highest bitrate (kbps) of the full-resolution layer. Replaces the `source` bitrate of --layers.
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1000..=80000))]
+        /// Up to 120 kbps: at 120 fps a 4K layer wants 80 kbps or more for the usual quality.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1000..=120000))]
         pub(crate) max_kbps: Option<u32>,
         /// Windows: av1 (default) or h264. macOS: h264.
         #[arg(long, value_parser = CODECS, default_value = CODECS[0])]
@@ -798,7 +800,8 @@ mod app {
         assert!(args("--codec h264").contains("-cq 21"));
         let amf = args("--encoder amf");
         assert!(amf.contains("-b:v 48000k -maxrate 48000k -bufsize 2400k") && amf.contains("-rc cbr"), "{amf}");
-        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--max-kbps=90000"]).is_err());
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--max-kbps=130000"]).is_err());
+        assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--max-kbps=120000"]).is_ok());
     }
 
     impl Args {
@@ -884,7 +887,7 @@ mod app {
         }
         let (capture, sw, sh, fps) = select_capture(&a).await?;
         if a.preset == "auto" {
-            a.preset = a.profile().nvenc_preset(sh).into();
+            a.preset = a.profile().nvenc_preset(sh, a.fps).into();
         }
         let mut layers = plan_layers(&a.layers, sw, sh, &a.codec)?;
         if let Some(k) = a.max_kbps {
@@ -1725,9 +1728,12 @@ mod app {
             // Lower layers are scaled by the capture itself, on the GPU.
             let target = source.options(i, l);
             let (rate, s) = (a.fps * OVERSAMPLE, format!("{:.5}", 1.0 / a.fps as f64));
-            // ld(0) = start of the next slot; 4 ms tolerance absorbs vsync quantization.
+            // ld(0) = start of the next slot; a third of the slot absorbs vsync quantization
+            // (5 ms at 60 fps, and still meaningful at 120 and 240, where a fixed 4 ms
+            // would swallow almost the whole 4.2 ms slot).
+            let tol = format!("{:.5}", 0.3 / a.fps as f64);
             let graph = format!(
-                r"gfxcapture={target}:max_framerate={rate},setpts=(RTCTIME-RTCSTART)/(TB*1000000),select='if(gte(t\,ld(0)-0.004)\,st(0\,if(gt(t\,ld(0)+{s})\,t+{s}\,ld(0)+{s}))*0+1\,0)'[v]"
+                r"gfxcapture={target}:max_framerate={rate},setpts=(RTCTIME-RTCSTART)/(TB*1000000),select='if(gte(t\,ld(0)-{tol})\,st(0\,if(gt(t\,ld(0)+{s})\,t+{s}\,ld(0)+{s}))*0+1\,0)'[v]"
             );
             let mut child = Command::new(&a.ffmpeg)
                 .args(["-hide_banner", "-nostats", "-loglevel", "warning", "-filter_complex"])

@@ -141,8 +141,16 @@ impl Profile {
     }
 
     /// Games leave GPU time to the game: one NVENC preset below the best for any size.
-    pub fn nvenc_preset(self, height: u32) -> &'static str {
-        if height > 1440 || self == Profile::Gaming { "p5" } else { "p7" }
+    /// From 120 fps up, one preset lighter again: NVENC must keep the pace, or the encoder
+    /// becomes the bottleneck and frames are dropped.
+    pub fn nvenc_preset(self, height: u32, fps: u32) -> &'static str {
+        if fps >= 120 {
+            if height > 1440 || self == Profile::Gaming { "p4" } else { "p5" }
+        } else if height > 1440 || self == Profile::Gaming {
+            "p5"
+        } else {
+            "p7"
+        }
     }
 
     pub fn sharp(self) -> bool {
@@ -234,9 +242,12 @@ mod tests {
         assert!(Profile::Text.cq(true) < Profile::General.cq(true));
         assert!(Profile::Text.cq(false) < Profile::General.cq(false));
         assert!(Profile::Text.sharp() && !Profile::Gaming.sharp() && !Profile::General.sharp());
-        assert_eq!(Profile::General.nvenc_preset(1080), "p7");
-        assert_eq!(Profile::Gaming.nvenc_preset(1080), "p5");
-        assert_eq!(Profile::Text.nvenc_preset(2160), "p5");
+        assert_eq!(Profile::General.nvenc_preset(1080, 60), "p7");
+        assert_eq!(Profile::Gaming.nvenc_preset(1080, 60), "p5");
+        assert_eq!(Profile::Text.nvenc_preset(2160, 30), "p5");
+        assert_eq!(Profile::General.nvenc_preset(1080, 120), "p5");
+        assert_eq!(Profile::General.nvenc_preset(2160, 120), "p4");
+        assert_eq!(Profile::Gaming.nvenc_preset(720, 240), "p4");
     }
 
     #[test]
