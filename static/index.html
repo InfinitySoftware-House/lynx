@@ -639,6 +639,8 @@ async function readControl(t) {
   }
 }
 
+const qualityName = l => `${l.height}p ${l.fps} FPS`;
+
 function onInit(i) {
   init = i; flushBuffer(); resetVideo(); resetAudio();
   noteAllowed(!!(i && i.annotations));
@@ -649,7 +651,7 @@ function onInit(i) {
   const sel = $('#layer'), layers = i ? i.layers : [];
   sel.length = 1;
   for (const [n, l] of layers.entries())
-    sel.add(new Option(`${l.height}p · ${(l.kbps / 1000).toFixed(1)} Mbps`, n));
+    sel.add(new Option(qualityName(l), n));
   // The remembered quality is a height: layer numbers differ from stream to stream.
   const want = layers.findIndex(l => String(l.height) === store.get('quality'));
   sel.value = want < 0 ? '' : String(want);
@@ -1146,7 +1148,7 @@ setInterval(async () => {
   let rtt = '';
   try { const s = await wt.getStats(); if (s.smoothedRtt != null) rtt = `\nrtt ${Math.round(s.smoothedRtt)} ms`; } catch {}
   const L = init && init.layers[curLayer], sel = $('#layer');
-  sel.options[0].text = L && sel.value === '' ? `Auto (${L.height}p)` : 'Auto';
+  sel.options[0].text = L && sel.value === '' ? `Auto (${qualityName(L)})` : 'Auto';
   $('#stats').textContent = L
     ? `${L.width}×${L.height} · ${st.frames} fps\n${(st.bytes * 8 / 1e6).toFixed(1)} Mbps${rtt}${delay ? `\nbuffer ${delay} ms` : ''}\nsalti ${st.resets}${fsrNote && `\n${fsrNote}`}`
     : 'Nessun dato';
