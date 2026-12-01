@@ -75,6 +75,11 @@
   #empty { display:grid; justify-items:center; gap:4px; padding:80px 16px; border:1px solid var(--line); border-radius:16px; background:var(--surface); color:var(--dim); text-align:center; }
   #empty .i { width:56px; height:56px; margin-bottom:12px; color:var(--hover); --eye:var(--accent); }
   #empty strong { color:var(--text); font-size:16px; font-weight:500; }
+  /* Desktop: smaller room cards, also when there is only one. */
+  @media (min-width: 641px) {
+    #list { grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); }
+    #list:has(> li:only-child) { grid-template-columns:minmax(0, 400px); }
+  }
 
   /* The player takes all the height the info bar leaves. */
   #channel { height:100%; display:flex; flex-direction:column; }
