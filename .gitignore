@@ -8,3 +8,6 @@
 
 # per-server settings
 .env
+
+# Valori reali del server (indirizzi, chiavi): solo in locale
+docs/*.local.md

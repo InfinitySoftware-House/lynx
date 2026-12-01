@@ -6,15 +6,13 @@ Password, token e chiavi non vanno mai scritti nel repository né in questa guid
 
 ## Accesso al server (SSH)
 
-La VPS si raggiunge con l'indirizzo Tailscale `100.101.219.18` (serve Tailscale attivo sul proprio computer), con utente `root`:
-
 ```sh
-ssh -i ~/.ssh/lynx_deploy root@100.101.219.18
+ssh -i ~/.ssh/<CHIAVE_DEPLOY> root@<IP_VPS>
 ```
 
-- La chiave è `~/.ssh/lynx_deploy`, creata per Lynx; sul Mac c'è anche una voce `StartUpBusiness-1` in `~/.ssh/config`. Funzionano pure altre chiavi create per altri progetti sulla stessa VPS; le chiavi di default (`id_ed25519`, `id_rsa`) non sono autorizzate.
+- `<IP_VPS>` è l'indirizzo della VPS (anche un indirizzo Tailscale: serve Tailscale attivo sul proprio computer) e `<CHIAVE_DEPLOY>` la chiave creata per Lynx. I valori reali stanno in `docs/PUBBLICAZIONE.local.md`, che non è tracciato da git.
 - La chiave privata non si condivide né si copia nel repository: per dare accesso a un'altra persona o macchina si aggiunge la **sua chiave pubblica** in `/root/.ssh/authorized_keys` sul server.
-- Le chiavi autorizzate danno accesso root e non hanno passphrase, e il server accetta ancora l'accesso con password: conviene togliere dalle `authorized_keys` quelle che non servono più e, appena possibile, disattivare la password (`PasswordAuthentication no` in `sshd_config`, poi ricaricare sshd tenendo aperta una seconda sessione per sicurezza).
+- Tieni nelle `authorized_keys` solo le chiavi che servono, proteggile con una passphrase e, appena possibile, disattiva l'accesso con password (`PasswordAuthentication no` in `sshd_config`, poi ricarica sshd tenendo aperta una seconda sessione per sicurezza).
 
 ## Come è organizzato il server
 
