@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- {{NAME}} è il nome del prodotto: lo sostituisce lo script site/render.sh (e il Dockerfile) al momento della pubblicazione. -->
+<title>{{NAME}} — high-quality screen sharing, on your own server</title>
+<meta name="description" content="{{NAME}} is self-hosted software to stream your screen and windows to anyone you choose, in high quality and with no accounts: viewers just open a link in their browser.">
+<meta name="theme-color" content="#f5f1ea">
+<link rel="alternate" hreflang="it" href="/">
+<link rel="alternate" hreflang="en" href="/?lang=en">
+<meta property="og:title" content="{{NAME}}">
+<meta property="og:description" content="Share your screen and windows in high quality from your own server. Viewers just open a link.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23f0a63a' d='M2 1l6.5 6.5q3.500-1 7 0L22 1l-1.500 10 1.500 4.500h-4.500L12 23l-5.500-7.500H2L3.500 11z'/%3E%3Cpath fill='%230f0f0e' d='M6 10.500l4.500 1.500-.800 2-3-1zM18 10.500L13.500 12l.800 2 3-1z'/%3E%3C/svg%3E">
+<style>
+@@STYLE@@
+</style>
+<script>
+@@HEADJS@@
+</script>
+</head>
+<body>
+<header id="top">
+  <div class="wrap">
+    <a class="brand" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 1l6.5 6.5q3.500-1 7 0L22 1l-1.500 10 1.500 4.500h-4.500L12 23l-5.500-7.500H2L3.500 11z"/><path fill="var(--paper)" d="M6 10.500l4.500 1.500-.800 2-3-1zM18 10.500L13.500 12l.800 2 3-1z"/></svg>{{NAME}}</a>
+    <nav>
+      <a href="#funzioni">Features</a>
+      <a href="#come">How it works</a>
+      <div class="lang" role="group" aria-label="Language"><a href="/?lang=it" hreflang="it" lang="it">IT</a><a href="/?lang=en" hreflang="en" lang="en" aria-current="true">EN</a></div>
+      <button class="theme" id="theme" type="button" aria-label="Switch light/dark theme" title="Light/dark theme"><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg></button>
+      <a class="btn solid sm" href="#scarica">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <div class="top">
+      <div>
+        <span class="mono rv" style="color:var(--dim)">Self-hosted · <svg class="os sm" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.4 10.2 4.4v6.9H3zM11.2 4.3 21 3v8.3h-9.8zM3 12.4h7.2v6.9L3 18.3zM11.2 12.4H21V21l-9.8-1.3z"/></svg>Windows and <svg class="os sm" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Mac</span>
+        <h1 class="rv" style="--d:.05s">Your screen, <span class="hl">sharp</span> for everyone watching.</h1>
+      </div>
+      <div class="side rv" style="--d:.2s">
+        <p>{{NAME}} streams your screen and windows from your computer to whoever you choose, through a server of your own. Viewers need no account: they open a link in the browser.</p>
+        <div class="cta">
+          <a class="btn solid" href="#scarica">Download {{STUDIO}}</a>
+        </div>
+        <p class="meta">Fully open source, MIT licensed. Free.</p>
+      </div>
+    </div>
+    <a class="cue mono" href="#perche" aria-label="Scroll"><span>Scroll</span><i></i></a>
+  </div>
+
+  <div class="ticker" aria-hidden="true"><div>
+    <span>Screen and window capture</span><span>Many viewers, one upload</span><span>Quality for every viewer</span><span>Sharpen (FSR 1)</span><span>Audio mixer</span><span>Live annotations</span><span>Passcode rooms</span><span>Self-hosted</span><span>Fully open source</span>
+    <span>Screen and window capture</span><span>Many viewers, one upload</span><span>Quality for every viewer</span><span>Sharpen (FSR 1)</span><span>Audio mixer</span><span>Live annotations</span><span>Passcode rooms</span><span>Self-hosted</span><span>Fully open source</span>
+  </div></div>
+
+  <section id="perche">
+    <div class="wrap">
+      <p class="label mono rv">Why {{NAME}}</p>
+      <h2 class="rv">High quality, no fuss.</h2>
+      <p class="lede rv">{{NAME}} was born to share your screen without compromise: readable text, smooth motion and no subscription. The video goes through a relay you run yourself, all the code is open source, and each viewer gets the best version their connection can sustain.</p>
+    </div>
+  </section>
+
+  <section id="funzioni" style="padding-top:0">
+    <div class="wrap">
+      <p class="label mono rv">Features</p>
+      <h2 class="rv">Everything that's already here.</h2>
+      <div class="bento">
+        <div class="tile amber rv"><div class="bg b1" aria-hidden="true"><i class="sel"></i></div><span class="n mono">01</span><h3>Easy capture</h3><p>A whole screen or a single window. On Windows also capture cards and webcams.</p></div>
+        <div class="tile rv" style="--d:.08s"><div class="bg b2" aria-hidden="true"><svg viewBox="0 0 360 220" preserveAspectRatio="xMaxYMid slice"><path d="M30 110 C110 110 180 40 340 40"/><path d="M30 110 C110 110 220 110 340 110"/><path d="M30 110 C110 110 180 180 340 180"/><circle class="src" cx="30" cy="110" r="7"/><circle class="dst" cx="340" cy="40" r="9"/><circle class="dst" cx="340" cy="110" r="9"/><circle class="dst" cx="340" cy="180" r="9"/></svg><i class="pk a"></i><i class="pk b"></i><i class="pk c"></i><i class="pk a2"></i><i class="pk b2"></i><i class="pk c2"></i></div><span class="n mono">02</span><h3>One upload</h3><p>The relay forwards your video to everyone: each quality level is sent once, not once per viewer.</p></div>
+        <div class="tile rv" style="--d:.16s"><div class="bg b3" aria-hidden="true"><i></i><i></i><i></i><i></i><i class="lv"></i></div><span class="n mono">03</span><h3>Quality per viewer</h3><p>Viewers with a good connection get full quality; those with a weaker one drop a level on their own, without the delay growing.</p></div>
+        <div class="tile dark wide rv"><div class="bg b4" aria-hidden="true"><i class="aa">Aa</i></div><span class="n mono">04</span><h3>Sharpen</h3><p>Optional, on the viewer's device: when the picture is shown larger than it arrives, it upscales it with AMD FidelityFX Super Resolution 1 (FSR 1) for sharper text and edges.</p></div>
+        <div class="tile wide rv" style="--d:.08s"><div class="bg b5" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="n mono">05</span><h3>Audio mixer</h3><p>System audio and microphone are separate tracks, each with its own volume. Viewers can adjust them too.</p></div>
+        <div class="tile rv"><div class="bg b6" aria-hidden="true"><svg viewBox="0 0 360 220" preserveAspectRatio="xMaxYMax slice"><path class="hi" d="M190 168 L340 150"/><path class="pen" d="M180 190 C220 120 240 200 270 110 S320 60 345 40"/><path class="ring" d="M300 96 C340 70 355 130 318 150 C285 168 262 120 300 96"/></svg></div><span class="n mono">06</span><h3>Live annotations</h3><p>Viewers draw over the video with a pen and a highlighter; the marks stay visible for a few seconds. The streamer can turn them off.</p></div>
+        <div class="tile rv" style="--d:.08s"><div class="bg b7" aria-hidden="true"><u>GENERAL</u><u>TEXT</u><u>GAMING</u><i></i></div><span class="n mono">07</span><h3>A preset for every use</h3><p>General, text/code or gaming. With “text/code” Sharpen starts on for viewers.</p></div>
+        <div class="tile rv" style="--d:.16s"><div class="bg b8" aria-hidden="true"><svg viewBox="0 0 120 140"><defs><linearGradient id="lk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".6"/><stop offset="1" stop-color="currentColor" stop-opacity=".3"/></linearGradient></defs><path class="sh" d="M38 66V46a22 22 0 0 1 44 0v20"/><rect class="bd" x="22" y="62" width="76" height="58" rx="15"/><path class="hl" d="M32 76q0-7 8-7h14" /><circle class="kh" cx="60" cy="88" r="7.5"/><path class="kh" d="M56.500 92h7l1.500 15h-10z"/></svg></div><span class="n mono">08</span><h3>Passcode rooms</h3><p>Open rooms or passcode-protected ones, listed on the server page or private and shared only by link.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="come" style="background:var(--card); border-block:1.5px solid var(--line)">
+    <div class="wrap">
+      <p class="label mono rv">How it works</p>
+      <h2 class="rv">Three steps, then a link.</h2>
+      <ol class="steps">
+        <li class="rv"><span class="k">01</span><strong>Open {{STUDIO}}</strong><span>Pick the screen or window, the volumes and the quality preset.</span></li>
+        <li class="rv"><span class="k">02</span><strong>Go live</strong><span>Name the room, with or without a passcode, and press the green “Vai in diretta” (Go live) button.</span></li>
+        <li class="rv"><span class="k">03</span><strong>Share the link</strong><span>Viewers open it in Chrome or Edge: nothing to install, no account.</span></li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="scarica">
+    <div class="wrap">
+      <p class="label mono rv">Download</p>
+      <h2 class="rv">Download {{STUDIO}}.</h2>
+      <p class="lede rv">The app for whoever streams. To watch, a browser is enough. The app interface is currently in Italian.</p>
+      <div class="dl">
+        <div class="pack dark rv">
+          <h3><svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.4 10.2 4.4v6.9H3zM11.2 4.3 21 3v8.3h-9.8zM3 12.4h7.2v6.9L3 18.3zM11.2 12.4H21V21l-9.8-1.3z"/></svg>Windows</h3>
+          <p>Requires an NVIDIA or AMD graphics card. A single file, no installation.</p>
+          <a class="btn" href="/lynx-studio.exe" download>Download for Windows</a>
+        </div>
+        <div class="pack rv" style="--d:.1s">
+          <h3><svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Mac</h3>
+          <p>Mac with Apple Silicon and macOS 27 or later, full screen only. The app is not notarized yet: on first launch macOS asks you to confirm it in System Settings.</p>
+          <a class="btn solid" href="/lynx-studio-macos.zip" download>Download for Mac</a>
+        </div>
+      </div>
+      <p class="after">Watching requires Chrome or Edge.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>{{NAME}} · fully open source, MIT license</span>
+  </div>
+</footer>
+<script>
+@@SCRIPT@@
+</script>
+</body>
+</html>
