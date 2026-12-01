@@ -93,6 +93,10 @@
   .tile.amber > .bg { color:#14120f; }
   .bg svg { position:absolute; inset:0; width:100%; height:100%; }
   .bg i, .bg b, .bg u { position:absolute; display:block; text-decoration:none; }
+  /* keep the scene out of the text: visible in the top band and on the right edge only */
+  .bg.b1, .bg.b2, .bg.b6, .bg.b7, .bg.b8 { -webkit-mask-image:linear-gradient(to bottom, #000 0, #000 24%, transparent 44%), linear-gradient(to left, #000 0, #000 22%, transparent 40%); mask-image:linear-gradient(to bottom, #000 0, #000 24%, transparent 44%), linear-gradient(to left, #000 0, #000 22%, transparent 40%); }
+  .bg.b3, .bg.b5 { opacity:.7; }
+  @media (max-width:1100px) { .b8 svg { transform:scale(.8); transform-origin:bottom right; } }
   .tile h3, .tile p, .tile .n { text-shadow:0 0 14px var(--card); }
   .tile.dark h3, .tile.dark p, .tile.dark .n { text-shadow:0 0 14px var(--blk); }
   .tile.amber h3, .tile.amber p, .tile.amber .n { text-shadow:0 0 14px var(--amber); }
@@ -154,10 +158,10 @@
   @keyframes b6c { 0%,40% { stroke-dashoffset:260; opacity:1; } 65%,80% { stroke-dashoffset:0; opacity:1; } 100% { stroke-dashoffset:0; opacity:0; } }
 
   /* 07 presets: a selector hops between three options */
-  .b7 u { right:16px; width:104px; height:32px; border:2px solid currentColor; border-radius:99px; opacity:.28; font:600 11px/28px var(--mono); text-align:center; letter-spacing:.04em; }
-  .b7 u:nth-child(1) { top:18px; } .b7 u:nth-child(2) { top:60px; } .b7 u:nth-child(3) { top:102px; }
-  .b7 i { right:16px; top:18px; width:104px; height:32px; border-radius:99px; background:currentColor; opacity:.32; animation:b7 6s var(--ease) infinite; }
-  @keyframes b7 { 0%,25% { transform:translateY(0); } 33%,58% { transform:translateY(42px); } 66%,92% { transform:translateY(84px); } 100% { transform:translateY(0); } }
+  .b7 u { right:14px; width:84px; height:24px; border:2px solid currentColor; border-radius:99px; opacity:.28; font:600 10px/20px var(--mono); text-align:center; letter-spacing:.04em; }
+  .b7 u:nth-child(1) { top:12px; } .b7 u:nth-child(2) { top:42px; } .b7 u:nth-child(3) { top:72px; }
+  .b7 i { right:14px; top:12px; width:84px; height:24px; border-radius:99px; background:currentColor; opacity:.32; animation:b7 6s var(--ease) infinite; }
+  @keyframes b7 { 0%,25% { transform:translateY(0); } 33%,58% { transform:translateY(30px); } 66%,92% { transform:translateY(60px); } 100% { transform:translateY(0); } }
 
   /* 08 passcode: dots typed, then the lock opens */
   .b8 .dots { right:22px; top:24px; display:flex; gap:12px; }
