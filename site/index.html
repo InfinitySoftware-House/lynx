@@ -143,9 +143,9 @@
   @keyframes b4bar { 0%,8% { right:70%; opacity:0; } 14% { opacity:.6; } 55% { right:-2%; opacity:.6; } 62%,100% { right:-2%; opacity:0; } }
 
   /* 05 audio mixer: full-width equaliser */
-  .b5 { display:flex; align-items:flex-end; gap:5px; padding:0 14px; }
-  .b5 i { position:static; flex:1; min-width:3px; height:70%; background:linear-gradient(currentColor, transparent); border-radius:4px 4px 0 0; opacity:.3; transform-origin:bottom; animation:b5 1.2s ease-in-out infinite alternate; }
-  .b5 i:nth-child(3n) { animation-duration:.8s; } .b5 i:nth-child(3n+1) { animation-duration:1.5s; animation-delay:-.4s; } .b5 i:nth-child(4n) { animation-duration:1s; animation-delay:-.7s; } .b5 i:nth-child(5n) { height:50%; }
+  .b5 { display:flex; align-items:flex-end; gap:12px; padding:0 18px; }
+  .b5 i { position:static; flex:1; min-width:3px; height:55%; background:linear-gradient(currentColor, transparent); border-radius:4px 4px 0 0; opacity:.3; transform-origin:bottom; animation:b5 1.2s ease-in-out infinite alternate; }
+  .b5 i:nth-child(odd) { animation-duration:1.8s; animation-delay:-.6s; } .b5 i:nth-child(3n) { height:50%; }
   @keyframes b5 { from { transform:scaleY(.12); } to { transform:scaleY(1); } }
 
   /* 06 live annotations: strokes drawn over the card */
@@ -257,14 +257,14 @@
       <p class="label mono rv">Funzioni</p>
       <h2 class="rv">Tutto quello che c'è già.</h2>
       <div class="bento">
-        <div class="tile amber rv"><div class="bg b1" aria-hidden="true"><i class="sel"></i><i class="scan"></i><i class="px"></i></div><span class="n mono">01</span><h3>Cattura facile</h3><p>Uno schermo intero o una singola finestra. Su Windows anche schede di acquisizione e webcam.</p></div>
+        <div class="tile amber rv"><div class="bg b1" aria-hidden="true"><i class="sel"></i></div><span class="n mono">01</span><h3>Cattura facile</h3><p>Uno schermo intero o una singola finestra. Su Windows anche schede di acquisizione e webcam.</p></div>
         <div class="tile rv" style="--d:.08s"><div class="bg b2" aria-hidden="true"><svg viewBox="0 0 360 220" preserveAspectRatio="xMaxYMid slice"><path d="M30 110 C110 110 180 40 340 40"/><path d="M30 110 C110 110 220 110 340 110"/><path d="M30 110 C110 110 180 180 340 180"/><circle class="src" cx="30" cy="110" r="7"/><circle class="dst" cx="340" cy="40" r="9"/><circle class="dst" cx="340" cy="110" r="9"/><circle class="dst" cx="340" cy="180" r="9"/></svg><i class="pk a"></i><i class="pk b"></i><i class="pk c"></i><i class="pk a2"></i><i class="pk b2"></i><i class="pk c2"></i></div><span class="n mono">02</span><h3>Un solo upload</h3><p>Il relay inoltra il tuo video a tutti: ogni livello di qualità parte una volta sola, non una per spettatore.</p></div>
         <div class="tile rv" style="--d:.16s"><div class="bg b3" aria-hidden="true"><i></i><i></i><i></i><i></i><i class="lv"></i></div><span class="n mono">03</span><h3>Qualità per spettatore</h3><p>Chi ha una buona rete vede la qualità piena, chi ne ha una peggiore scende di livello da solo, senza che il ritardo cresca.</p></div>
         <div class="tile dark wide rv"><div class="bg b4" aria-hidden="true"><i class="aa">Aa</i><i class="aa sharp">Aa</i><i class="bar"></i></div><span class="n mono">04</span><h3>Nitido</h3><p>Opzionale, sul dispositivo di chi guarda: quando l'immagine è mostrata più grande di come arriva, la ingrandisce con AMD FidelityFX Super Resolution 1 (FSR 1) per testi e bordi più definiti.</p></div>
-        <div class="tile wide rv" style="--d:.08s"><div class="bg b5" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="n mono">05</span><h3>Mixer audio</h3><p>Audio di sistema e microfono sono tracce separate, ognuna con il suo volume. Anche chi guarda può regolarli.</p></div>
+        <div class="tile wide rv" style="--d:.08s"><div class="bg b5" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="n mono">05</span><h3>Mixer audio</h3><p>Audio di sistema e microfono sono tracce separate, ognuna con il suo volume. Anche chi guarda può regolarli.</p></div>
         <div class="tile rv"><div class="bg b6" aria-hidden="true"><svg viewBox="0 0 360 220" preserveAspectRatio="xMaxYMax slice"><path class="hi" d="M190 168 L340 150"/><path class="pen" d="M180 190 C220 120 240 200 270 110 S320 60 345 40"/><path class="ring" d="M300 96 C340 70 355 130 318 150 C285 168 262 120 300 96"/></svg></div><span class="n mono">06</span><h3>Annotazioni live</h3><p>Gli spettatori disegnano con penna ed evidenziatore sopra il video; i segni restano visibili per pochi secondi. Chi trasmette può disattivarle.</p></div>
         <div class="tile rv" style="--d:.08s"><div class="bg b7" aria-hidden="true"><u>GENERICO</u><u>TESTO</u><u>GAMING</u><i></i></div><span class="n mono">07</span><h3>Preset per ogni uso</h3><p>Generico, testo/codice o gaming. Con «testo/codice» Nitido parte già acceso per chi guarda.</p></div>
-        <div class="tile rv" style="--d:.16s"><div class="bg b8" aria-hidden="true"><div class="dots"><b></b><b></b><b></b><b></b></div><svg viewBox="0 0 110 110"><circle class="ring" cx="55" cy="70" r="26"/><path class="sh" d="M36 56V40a19 19 0 0 1 38 0v16"/><rect class="bd" x="22" y="52" width="66" height="44" rx="10"/></svg></div><span class="n mono">08</span><h3>Stanze con passcode</h3><p>Stanze aperte o protette da passcode, visibili nella pagina del server oppure private, condivise solo con il link.</p></div>
+        <div class="tile rv" style="--d:.16s"><div class="bg b8" aria-hidden="true"><svg viewBox="0 0 110 110"><path class="sh" d="M36 56V40a19 19 0 0 1 38 0v16"/><rect class="bd" x="22" y="52" width="66" height="44" rx="10"/></svg></div><span class="n mono">08</span><h3>Stanze con passcode</h3><p>Stanze aperte o protette da passcode, visibili nella pagina del server oppure private, condivise solo con il link.</p></div>
       </div>
     </div>
   </section>
