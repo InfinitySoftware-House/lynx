@@ -11,7 +11,7 @@
     git pull --ff-only
     if [ "$what" = web ]; then
         docker compose -f deploy/compose.yaml up -d --build --wait
-        test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8095/watch)" = 401 # private: asks for the password
+        curl -fsS http://127.0.0.1:8095/watch | grep -q '<title>'
         curl -fsS http://127.0.0.1:8095/ | grep -q '<title>'
         curl -s -o /dev/null -D - 'http://127.0.0.1:8095/?room=x' | grep -qi '^location: /watch?room=x' # old links keep working
         curl -fsS 'http://127.0.0.1:8095/?lang=en' | grep -q '<html lang="en"'

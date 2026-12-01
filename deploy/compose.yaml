@@ -9,10 +9,6 @@ services:
     image: lynx-web
     container_name: lynx-web
     restart: unless-stopped
-    volumes:
-      # Password of /watch, made on the server (not in the repository):
-      #   htpasswd -c /root/lynx-watch.htpasswd <user>   (or: printf '<user>:%s\n' "$(openssl passwd -apr1)" > ...)
-      - /root/lynx-watch.htpasswd:/etc/nginx/watch.htpasswd:ro
     ports:
       - "127.0.0.1:8095:80" # reached through the server's nginx only
     healthcheck:

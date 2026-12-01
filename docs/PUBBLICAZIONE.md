@@ -22,7 +22,6 @@ ssh -i ~/.ssh/<CHIAVE_DEPLOY> root@<IP_VPS>
 | Relay (stream, `/config`, `/rooms`, WebTransport) | container `lynx`, rete host, porta 4433 TCP+UDP | `deploy/relay.yaml` |
 | nginx dell'host (porte 80/443) | `/etc/nginx/conf.d/<dominio>.conf` | **non è nel repository**, si modifica a mano |
 | File da scaricare | `/var/www/lynx/lynx-studio.exe`, `/var/www/lynx/lynx-studio-macos.zip` | serviti dall'nginx dell'host |
-| Password di `/watch` | `/root/lynx-watch.htpasswd` | montato nel container; non è nel repository |
 | Token e variabili del relay | `/root/lynx.env`, `deploy/.env` (`LYNX_DOMAIN`) | non nel repository |
 
 L'nginx dell'host manda `/` e `/watch` al container web (`127.0.0.1:8095`), `/lynx-studio.exe` (e `/streamer-download`, che porta allo stesso exe) e `/lynx-studio-macos.zip` ai file in `/var/www/lynx/`, il resto al relay su `:4433`.
@@ -40,22 +39,12 @@ docker tag lynx-web:latest lynx-web:before-<descrizione>   # es. before-hero-col
 ```
 
 `deploy.sh web` fa `git pull --ff-only` su `main`, ricostruisce il container e controlla da solo:
-`/watch` risponde 401 (chiede la password), `/` contiene `<title>`, `/?room=x` rimanda a `/watch?room=x`, `/?lang=en` serve l'inglese. Se un controllo fallisce, lo script esce con errore.
+`/watch` contiene `<title>`, `/` contiene `<title>`, `/?room=x` rimanda a `/watch?room=x`, `/?lang=en` serve l'inglese. Se un controllo fallisce, lo script esce con errore.
 
 - Il nome del prodotto mostrato nella pagina è l'argomento `APP_NAME` in `deploy/compose.yaml`.
 - Le due lingue (it/en) sono generate da `site/render.sh` durante la build: non servono passaggi in più.
 
-### Password di /watch
-
-`/watch` usa la basic auth con un file htpasswd creato **sul server**, a mano, dal proprietario:
-
-```sh
-htpasswd -c /root/lynx-watch.htpasswd <nome-utente-condiviso>
-# senza htpasswd:  printf '<nome-utente-condiviso>:%s\n' "$(openssl passwd -apr1)" > /root/lynx-watch.htpasswd
-```
-
-Se il file manca o è vuoto, `/watch` risponde 500 (si chiude invece di restare aperto). Per cambiare password basta rigenerare il file, senza ricostruire nulla: ricarica con `docker restart lynx-web` se serve.
-La password protegge solo `/watch` del sito: il relay su `:4433` serve ancora il visualizzatore, quindi le stanze riservate vanno protette con il **passcode** della stanza.
+`/watch` è pubblica: le stanze riservate si proteggono con il **passcode** della stanza.
 
 ### Rollback del sito
 
@@ -153,14 +142,12 @@ D=https://<dominio>
 curl -s -o /dev/null -w '/ %{http_code}\n'            $D/
 curl -s $D/?lang=en | grep -o '<html lang="en"'
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "$D/?room=x"   # 302 → /watch?room=x
-curl -s -o /dev/null -w '/watch senza password %{http_code}\n' $D/watch  # 401
+curl -s -o /dev/null -w '/watch %{http_code}\n'       $D/watch          # 200
 curl -s -o /dev/null -w '/config %{http_code}\n'      $D/config
 curl -s -o /dev/null -w '/rooms %{http_code}\n'       $D/rooms
 curl -sI $D/lynx-studio.exe        | head -1         # 200
 curl -sI $D/lynx-studio-macos.zip  | head -1         # 200
 ```
-
-Con la password (la inserisce chi la conosce, **non** va salvata): `curl -u <utente>:<password> -o /dev/null -w '%{http_code}\n' $D/watch` deve dare 200.
 
 ## 6. Quando serve riavviare il relay
 
@@ -176,7 +163,6 @@ Con la password (la inserisce chi la conosce, **non** va salvata): `curl -u <ute
 
 - **`deploy.sh web` falliva anche a pubblicazione riuscita**: il controllo del redirect si aspettava un URL relativo, ma `curl` mostra quello assoluto. Corretto leggendo l'intestazione `Location`. Se rilanciando lo script con una versione vecchia dà errore, aggiorna prima il repository.
 - **Docker non trova l'immagine in uso** quando si prova a salvarla con `docker tag` per il rollback: si risolve etichettando un'immagine equivalente (stesso contenuto verificato con i file serviti) con `lynx-web:before-<descrizione>`.
-- **`/watch` risponde 500**: manca `/root/lynx-watch.htpasswd` o è vuoto. Crealo (vedi sopra).
 - **Permessi dei file scaricabili**: i file in `/var/www/lynx/` devono essere leggibili dall'nginx (`chmod 644`, cartella `755`), altrimenti il download dà 403.
 - **Percorsi personali nei binari**: senza `--remap-path-prefix` l'exe/app conterrebbe nome utente e cartelle del PC di build; `package.ps1` e `package.sh` lo fanno già, ma controlla comunque con i `grep` sopra.
-- **Pagina `:4433` ancora vecchia**: il relay incorpora il visualizzatore; dopo aver cambiato `static/index.html` la copia su `:4433` resta quella vecchia (e senza password) fino al prossimo `deploy.sh relay`.
+- **Pagina `:4433` ancora vecchia**: il relay incorpora il visualizzatore; dopo aver cambiato `static/index.html` la copia su `:4433` resta quella vecchia fino al prossimo `deploy.sh relay`.
