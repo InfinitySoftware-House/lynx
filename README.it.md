@@ -471,8 +471,9 @@ si vede solo per le stanze pubbliche.
 
 Nel player: volume, qualità (Auto oppure un layer fisso), statistiche (`I`), finestrella
 flottante (`P`), modalità teatro (`T`), schermo intero (`F` o doppio clic); `M` muto, frecce
-su/giù per il volume. Volume e qualità vengono ricordati dal browser, e lo schermo resta
-acceso mentre si guarda.
+su/giù per il volume. Se lo streamer ha il microfono acceso compare il **mixer** (`X`): volume
+dell'audio di sistema e del microfono, indipendenti (da 0 a 200%). Volume, mixer e qualità vengono
+ricordati dal browser, e lo schermo resta acceso mentre si guarda.
 
 **Nitido** (o `U`) accende AMD FidelityFX Super Resolution 1: quando il video è mostrato più grande
 di come arriva, la pagina lo ingrandisce e lo rende più nitido sulla GPU di chi guarda, con un
