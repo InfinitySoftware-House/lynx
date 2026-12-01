@@ -6,163 +6,205 @@
 <!-- {{NAME}} è il nome del prodotto: lo sostituisce lo script site/render.sh (e il Dockerfile) al momento della pubblicazione. -->
 <title>{{NAME}} — condividi lo schermo in alta qualità, sul tuo server</title>
 <meta name="description" content="{{NAME}} è un software self-hosted per trasmettere schermo e finestre a chi vuoi, con qualità alta e senza account: chi guarda apre un link nel browser.">
-<meta name="theme-color" content="#0f0f0e">
+<meta name="theme-color" content="#f5f1ea">
 <meta property="og:title" content="{{NAME}}">
 <meta property="og:description" content="Condividi schermo e finestre in alta qualità dal tuo server. Chi guarda apre solo un link.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23f0a63a' d='M2 1l6.5 6.5q3.500-1 7 0L22 1l-1.500 10 1.500 4.500h-4.500L12 23l-5.500-7.500H2L3.500 11z'/%3E%3Cpath fill='%230f0f0e' d='M6 10.500l4.500 1.500-.800 2-3-1zM18 10.500L13.500 12l.800 2 3-1z'/%3E%3C/svg%3E">
 <style>
-  :root { color-scheme: dark; --bg:#0b0b0a; --deep:#080807; --surface:#131211; --field:#1c1b19; --line:#ffffff14; --line2:#ffffff26; --text:#f4f2ee; --dim:#a9a49b; --muted:#86827a; --accent:#f0a63a; --accent2:#ffcf7a; --ink:#1a1306; --ease:cubic-bezier(.2,.7,.2,1); }
+  :root { --paper:#f5f1ea; --card:#fffdf9; --ink:#14120f; --dim:#5f5a52; --line:#14120f1f; --amber:#f0a63a; --amber-soft:#fbe3b8; --ease:cubic-bezier(.2,.7,.2,1); --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace; }
   * { box-sizing:border-box; }
   html { scroll-behavior:smooth; }
-  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.65 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif; -webkit-font-smoothing:antialiased; overflow-x:hidden; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:17px/1.6 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif; -webkit-font-smoothing:antialiased; overflow-x:hidden; }
   a { color:inherit; }
+  .wrap { width:min(1200px, 100% - 40px); margin:0 auto; }
   main { overflow-x:clip; }
-  .wrap { width:min(1080px, 100% - 32px); margin:0 auto; }
-  header { position:fixed; inset:0 0 auto; z-index:10; transition:background .3s, border-color .3s; border-bottom:1px solid transparent; }
-  header.on { background:#0b0b0acc; backdrop-filter:blur(14px); border-color:var(--line); }
-  header .wrap { display:flex; align-items:center; justify-content:space-between; height:64px; }
-  .brand { display:flex; align-items:center; gap:10px; font-weight:650; font-size:18px; letter-spacing:-.01em; text-decoration:none; }
-  .brand svg { width:26px; height:26px; color:var(--accent); }
-  nav { display:flex; gap:26px; align-items:center; font-size:14px; color:var(--dim); }
-  nav a { text-decoration:none; transition:color .2s; } nav a:hover { color:var(--text); }
-  .btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:48px; padding:0 24px; border-radius:99px; border:1px solid var(--line2); background:transparent; color:var(--text); font-weight:600; text-decoration:none; transition:transform .25s var(--ease), background .25s, border-color .25s, box-shadow .25s; }
-  .btn:hover { transform:translateY(-2px); border-color:#ffffff55; background:#ffffff0d; }
-  .btn.primary { background:linear-gradient(135deg, var(--accent2), var(--accent)); color:var(--ink); border-color:transparent; box-shadow:0 8px 30px #f0a63a33; }
-  .btn.primary:hover { box-shadow:0 12px 40px #f0a63a66; background:linear-gradient(135deg, var(--accent2), var(--accent)); }
-  .btn:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-  .hero { position:relative; padding:150px 0 40px; text-align:center; }
-  .glow { position:absolute; z-index:-1; left:50%; top:-120px; width:900px; height:700px; transform:translateX(-50%); background:radial-gradient(closest-side, #f0a63a2e, transparent 70%); animation:breathe 9s ease-in-out infinite; pointer-events:none; }
-  .glow.b { top:380px; left:80%; width:600px; height:600px; background:radial-gradient(closest-side, #ff6a3d14, transparent 70%); animation-delay:-4s; }
-  @keyframes breathe { 0%,100% { opacity:.7; transform:translateX(-50%) scale(1); } 50% { opacity:1; transform:translateX(-50%) scale(1.08); } }
-  .pill { display:inline-block; margin-bottom:24px; padding:6px 14px; border:1px solid var(--line2); border-radius:99px; color:var(--dim); font-size:13px; background:#ffffff08; }
-  .hero h1 { margin:0 auto 22px; max-width:15ch; font-size:clamp(40px, 7.5vw, 76px); line-height:1.04; letter-spacing:-.035em; font-weight:700; }
-  .hero h1 em { font-style:normal; background:linear-gradient(100deg, var(--accent2), var(--accent) 50%, #ff8a4c); -webkit-background-clip:text; background-clip:text; color:transparent; }
-  .hero p.lead { margin:0 auto 36px; max-width:58ch; color:var(--dim); font-size:clamp(16px, 2vw, 19px); }
-  .cta { display:flex; flex-wrap:wrap; gap:12px; justify-content:center; }
-  .note { margin-top:16px; font-size:13px; color:var(--muted); }
-  .shot { position:relative; margin:64px auto 0; max-width:980px; border:1px solid var(--line2); border-radius:18px; overflow:hidden; background:var(--deep); box-shadow:0 40px 100px #000a, 0 0 0 1px #ffffff08 inset, 0 0 120px #f0a63a14; }
-  .shot img { display:block; width:100%; height:auto; }
-  .float { animation:float 7s ease-in-out infinite; }
-  @keyframes float { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-10px); } }
-  section { padding:110px 0; }
-  .eyebrow { margin:0 0 12px; color:var(--accent); font-size:13px; font-weight:600; letter-spacing:.12em; text-transform:uppercase; }
-  h2 { margin:0 0 14px; font-size:clamp(30px, 4.6vw, 46px); letter-spacing:-.025em; line-height:1.1; font-weight:700; }
-  .sub { margin:0 0 48px; max-width:60ch; color:var(--dim); }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(270px, 1fr)); gap:14px; }
-  .card { position:relative; padding:26px; background:linear-gradient(180deg, #ffffff08, #ffffff03); border:1px solid var(--line); border-radius:18px; transition:transform .35s var(--ease), border-color .3s, background .3s; }
-  .card:hover { transform:translateY(-4px); border-color:#f0a63a55; background:linear-gradient(180deg, #f0a63a0f, #ffffff03); }
-  .card h3 { margin:0 0 8px; font-size:17px; letter-spacing:-.01em; }
-  .card p { margin:0; color:var(--dim); font-size:15px; }
-  .ico { display:grid; place-items:center; width:40px; height:40px; margin-bottom:16px; border-radius:11px; background:#f0a63a1a; color:var(--accent); font-size:18px; }
-  .why { display:grid; grid-template-columns:1.1fr .9fr; gap:48px; align-items:center; }
-  .big { font-size:clamp(64px, 12vw, 120px); font-weight:700; letter-spacing:-.05em; line-height:1; color:#ffffff1f; }
-  .big b { color:var(--accent); font-weight:700; }
-  ul.plain { margin:0; padding-left:18px; color:var(--dim); font-size:15px; }
-  .steps { counter-reset:s; display:grid; gap:14px; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); padding:0; list-style:none; margin:0; }
-  .steps li { counter-increment:s; padding:26px; border:1px solid var(--line); border-radius:18px; background:#ffffff05; }
-  .steps li::before { content:"0" counter(s); display:block; margin-bottom:14px; font-size:34px; font-weight:700; letter-spacing:-.03em; color:var(--accent); }
-  .steps strong { display:block; margin-bottom:4px; }
-  .steps span { color:var(--dim); font-size:15px; }
-  .dl { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:14px; }
-  .dl .card { display:flex; flex-direction:column; gap:14px; align-items:flex-start; }
-  .dl .card p { flex:1; }
-  .tag { padding:2px 10px; border-radius:99px; background:#f0a63a1a; color:var(--accent2); font-size:12px; }
-  footer { padding:36px 0 48px; border-top:1px solid var(--line); color:var(--muted); font-size:14px; }
-  footer .wrap { display:flex; flex-wrap:wrap; gap:12px 24px; justify-content:space-between; }
-  footer a { color:var(--dim); text-decoration:none; } footer a:hover { color:var(--text); }
-  /* entrance: hero on load, the rest when scrolled into view */
-  .rv { opacity:0; transform:translateY(22px); transition:opacity .8s var(--ease), transform .8s var(--ease); transition-delay:var(--d, 0s); }
+  header { position:fixed; inset:0 0 auto; z-index:10; transition:background .3s, box-shadow .3s; }
+  header.on { background:#f5f1eae6; backdrop-filter:blur(12px); box-shadow:0 1px 0 var(--line); }
+  header .wrap { display:flex; align-items:center; justify-content:space-between; height:68px; }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:19px; letter-spacing:-.02em; text-decoration:none; }
+  .brand svg { width:28px; height:28px; color:var(--amber); }
+  nav { display:flex; gap:28px; align-items:center; font-size:15px; }
+  nav a { text-decoration:none; color:var(--dim); transition:color .2s; } nav a:hover { color:var(--ink); }
+  nav a.btn { color:var(--paper); }
+  .btn { display:inline-flex; align-items:center; gap:10px; min-height:50px; padding:0 26px; border-radius:14px; border:1.5px solid var(--ink); background:transparent; color:var(--ink); font-weight:600; text-decoration:none; transition:transform .25s var(--ease), box-shadow .25s var(--ease), background .2s; }
+  .btn:hover { transform:translate(-2px,-2px); box-shadow:4px 4px 0 var(--ink); }
+  .btn.solid { background:var(--ink); color:var(--paper); }
+  .btn.solid:hover { box-shadow:4px 4px 0 var(--amber); }
+  .btn.sm { min-height:40px; padding:0 18px; font-size:15px; }
+  .btn:focus-visible, a:focus-visible { outline:3px solid var(--amber); outline-offset:3px; }
+  .mono { font-family:var(--mono); font-size:12.5px; letter-spacing:.08em; text-transform:uppercase; }
+
+  .hero { padding:150px 0 0; }
+  .hero .top { display:grid; grid-template-columns:1.55fr 1fr; gap:48px; align-items:end; }
+  .hero h1 { margin:18px 0 0; font-size:clamp(42px, 7vw, 92px); line-height:.95; letter-spacing:-.05em; font-weight:800; }
+  .hero h1 .hl { position:relative; display:inline-block; z-index:0; }
+  .hero h1 .hl::after { content:""; position:absolute; left:-.04em; right:-.04em; bottom:.06em; height:.34em; z-index:-1; background:var(--amber); border-radius:.1em; transform-origin:left; transform:scaleX(0); animation:draw .9s .6s var(--ease) forwards; }
+  @keyframes draw { to { transform:scaleX(1); } }
+  .hero .side p { margin:0 0 24px; color:var(--dim); font-size:19px; max-width:34ch; }
+  .cta { display:flex; flex-wrap:wrap; gap:12px; }
+  .meta { margin-top:18px; color:var(--dim); font-size:14px; }
+  .stage { position:relative; margin-top:64px; padding:clamp(16px, 4vw, 56px) clamp(16px, 4vw, 56px) 0; background:var(--amber); border-radius:32px 32px 0 0; overflow:hidden; }
+  .stage::before { content:""; position:absolute; inset:0; background:radial-gradient(circle at 20% 0, #ffffff55, transparent 50%); }
+  .win { position:relative; border-radius:14px 14px 0 0; overflow:hidden; background:#0c0c0b; box-shadow:0 30px 80px #14120f55; transform:translateY(24px); transition:transform 1.1s var(--ease); }
+  .stage.in .win { transform:none; }
+  .win .bar { display:flex; gap:7px; padding:12px 16px; background:#1b1a18; }
+  .win .bar i { width:11px; height:11px; border-radius:50%; background:#ffffff30; }
+  .win img { display:block; width:100%; height:auto; }
+
+  .ticker { overflow:hidden; background:var(--ink); color:var(--paper); padding:18px 0; white-space:nowrap; }
+  .ticker div { display:inline-flex; gap:48px; padding-right:48px; animation:slide 40s linear infinite; }
+  .ticker span::after { content:"✦"; margin-left:48px; color:var(--amber); }
+  @keyframes slide { to { transform:translateX(-50%); } }
+
+  section { padding:120px 0; }
+  .label { display:flex; align-items:center; gap:12px; margin:0 0 20px; color:var(--dim); }
+  .label::before { content:""; width:28px; height:2px; background:var(--ink); }
+  h2 { margin:0 0 20px; font-size:clamp(34px, 5.6vw, 68px); line-height:1; letter-spacing:-.04em; font-weight:800; max-width:16ch; }
+  .lede { margin:0; max-width:54ch; color:var(--dim); font-size:19px; }
+
+  .bento { display:grid; grid-template-columns:repeat(6, 1fr); gap:14px; margin-top:56px; }
+  .tile { position:relative; grid-column:span 2; padding:28px; min-height:220px; background:var(--card); border:1.5px solid var(--line); border-radius:24px; overflow:hidden; transition:transform .35s var(--ease), border-color .3s; }
+  .tile::before { content:""; position:absolute; inset:0; background:radial-gradient(260px circle at var(--x,50%) var(--y,0), #f0a63a2b, transparent 70%); opacity:0; transition:opacity .3s; }
+  .tile:hover { transform:translateY(-4px); border-color:var(--ink); }
+  .tile:hover::before { opacity:1; }
+  .tile > * { position:relative; }
+  .tile h3 { margin:0 0 10px; font-size:22px; letter-spacing:-.02em; line-height:1.2; }
+  .tile p { margin:0; color:var(--dim); font-size:16px; }
+  .tile .n { display:block; margin-bottom:36px; color:var(--dim); }
+  .tile.wide { grid-column:span 3; }
+  .tile.dark { background:var(--ink); color:var(--paper); border-color:var(--ink); }
+  .tile.dark p, .tile.dark .n { color:#f5f1eab3; }
+  .tile.amber { background:var(--amber); border-color:var(--amber); }
+  .tile.amber p, .tile.amber .n { color:#14120fb3; }
+
+  .steps { margin:56px 0 0; padding:0; list-style:none; border-top:1.5px solid var(--ink); }
+  .steps li { display:grid; grid-template-columns:120px 1fr 1.2fr; gap:24px; align-items:baseline; padding:30px 0; border-bottom:1.5px solid var(--line); transition:padding .35s var(--ease), background .3s; }
+  .steps li:hover { padding-left:18px; background:var(--amber-soft); }
+  .steps .k { font-size:56px; font-weight:800; letter-spacing:-.05em; line-height:1; }
+  .steps strong { font-size:26px; letter-spacing:-.02em; }
+  .steps span { color:var(--dim); }
+  .shot2 { margin-top:56px; border:1.5px solid var(--ink); border-radius:24px; overflow:hidden; background:#0c0c0b; box-shadow:10px 10px 0 var(--ink); }
+  .shot2 img { display:block; width:100%; height:auto; }
+
+  .dl { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:56px; }
+  .pack { display:flex; flex-direction:column; align-items:flex-start; gap:16px; min-height:300px; padding:36px; border-radius:28px; border:1.5px solid var(--ink); background:var(--card); transition:transform .35s var(--ease); }
+  .pack:hover { transform:translateY(-4px); }
+  .pack.dark { background:var(--ink); color:var(--paper); }
+  .pack h3 { margin:0; font-size:44px; letter-spacing:-.04em; line-height:1; }
+  .pack p { margin:0; flex:1; max-width:40ch; color:var(--dim); }
+  .pack.dark p { color:#f5f1eab3; }
+  .pack.dark .btn { background:var(--amber); color:var(--ink); border-color:var(--amber); }
+  .pack.dark .btn:hover { box-shadow:4px 4px 0 var(--paper); }
+  .chip { padding:3px 12px; border-radius:99px; background:var(--amber-soft); font-size:13px; font-weight:600; }
+  .after { margin-top:28px; color:var(--dim); font-size:15px; }
+
+  footer { padding:40px 0 56px; border-top:1.5px solid var(--ink); font-size:15px; color:var(--dim); }
+  footer .wrap { display:flex; flex-wrap:wrap; gap:12px 28px; justify-content:space-between; }
+  footer a { text-decoration:none; } footer a:hover { color:var(--ink); text-decoration:underline; }
+
+  .rv { opacity:0; transform:translateY(28px); transition:opacity .9s var(--ease), transform .9s var(--ease); transition-delay:var(--d, 0s); }
   .rv.in { opacity:1; transform:none; }
-  .no-js .rv { opacity:1; transform:none; }
-  @media (max-width:780px) { .why { grid-template-columns:1fr; gap:24px; } nav a.hide-s { display:none; } .hero { padding-top:112px; } section { padding:72px 0; } }
-  @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } .rv { opacity:1; transform:none; } html { scroll-behavior:auto; } }
+  .no-js .rv { opacity:1; transform:none; } .no-js .hl::after { transform:none; animation:none; } .no-js .win { transform:none; }
+  @media (max-width:900px) { .hero .top { grid-template-columns:1fr; gap:28px; } .bento { grid-template-columns:1fr 1fr; } .tile, .tile.wide { grid-column:span 1; min-height:0; } .steps li { grid-template-columns:70px 1fr; } .steps span { grid-column:2; } .steps .k { font-size:40px; } .dl { grid-template-columns:1fr; } section { padding:80px 0; } }
+  @media (max-width:560px) { .bento { grid-template-columns:1fr; } nav a:not(.btn) { display:none; } .hero { padding-top:112px; } .stage { border-radius:22px 22px 0 0; } }
+  @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } .rv, .win { opacity:1; transform:none; } .hl::after { transform:none; } html { scroll-behavior:auto; } }
 </style>
 </head>
 <body>
 <header id="top">
   <div class="wrap">
-    <a class="brand" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 1l6.5 6.5q3.500-1 7 0L22 1l-1.500 10 1.500 4.500h-4.500L12 23l-5.500-7.500H2L3.500 11z"/><path fill="#0f0f0e" d="M6 10.500l4.500 1.500-.800 2-3-1zM18 10.500L13.500 12l.800 2 3-1z"/></svg>{{NAME}}</a>
+    <a class="brand" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 1l6.5 6.5q3.500-1 7 0L22 1l-1.500 10 1.500 4.500h-4.500L12 23l-5.500-7.500H2L3.500 11z"/><path fill="#14120f" d="M6 10.500l4.500 1.500-.800 2-3-1zM18 10.500L13.500 12l.800 2 3-1z"/></svg>{{NAME}}</a>
     <nav>
-      <a class="hide-s" href="#funzioni">Funzioni</a>
-      <a class="hide-s" href="#come">Come funziona</a>
-      <a class="btn primary" style="min-height:38px;padding:0 16px" href="#scarica">Scarica</a>
+      <a href="#funzioni">Funzioni</a>
+      <a href="#come">Come funziona</a>
+      <a class="btn solid sm" href="#scarica">Scarica</a>
     </nav>
   </div>
 </header>
 
 <main>
-  <div class="hero wrap"><div class="glow"></div><div class="glow b"></div>
-    <span class="pill rv">Self-hosted · Windows e Mac</span>
-    <h1 class="rv" style="--d:.05s">Il tuo schermo, <em>nitido</em> per chi guarda.</h1>
-    <p class="lead rv" style="--d:.12s">{{NAME}} trasmette schermo e finestre dal tuo computer a chi vuoi, passando da un server tuo. Qualità alta, nessun account da creare: chi guarda apre un link nel browser.</p>
-    <div class="cta rv" style="--d:.2s">
-      <a class="btn primary" href="#scarica">Scarica {{STUDIO}}</a>
-      <a class="btn" href="/watch">Guarda una stanza</a>
+  <div class="hero wrap">
+    <div class="top">
+      <div>
+        <span class="mono rv" style="color:var(--dim)">Self-hosted · Windows e Mac</span>
+        <h1 class="rv" style="--d:.05s">Il tuo schermo, <span class="hl">nitido</span> per chi guarda.</h1>
+      </div>
+      <div class="side rv" style="--d:.2s">
+        <p>{{NAME}} trasmette schermo e finestre dal tuo computer a chi vuoi, passando da un server tuo. Nessun account per chi guarda: apre un link nel browser.</p>
+        <div class="cta">
+          <a class="btn solid" href="#scarica">Scarica {{STUDIO}}</a>
+          <a class="btn" href="/watch">Guarda una stanza</a>
+        </div>
+        <p class="meta">Gratuito e open source, licenza MIT.</p>
+      </div>
     </div>
-    <p class="note rv" style="--d:.26s">Per Windows e Mac · gratuito e open source (licenza MIT)</p>
-    <div class="shot rv float" style="--d:.34s"><img src="/img/studio-in-diretta.png" width="2000" height="1430" alt="{{STUDIO}} durante una diretta: nome della stanza, link da condividere, volumi e stato dello stream"></div>
+    <div class="stage rv" id="stage" style="--d:.3s">
+      <div class="win"><div class="bar"><i></i><i></i><i></i></div><img src="/img/studio-in-diretta.png" width="2000" height="1430" alt="{{STUDIO}} durante una diretta: nome della stanza, link da condividere, volumi e stato dello stream"></div>
+    </div>
   </div>
 
+  <div class="ticker" aria-hidden="true"><div>
+    <span>Cattura di schermo e finestre</span><span>Più spettatori, un solo upload</span><span>Qualità per ogni spettatore</span><span>Nitido (FSR 1)</span><span>Mixer audio</span><span>Annotazioni live</span><span>Stanze con passcode</span><span>Self-hosted</span>
+    <span>Cattura di schermo e finestre</span><span>Più spettatori, un solo upload</span><span>Qualità per ogni spettatore</span><span>Nitido (FSR 1)</span><span>Mixer audio</span><span>Annotazioni live</span><span>Stanze con passcode</span><span>Self-hosted</span>
+  </div></div>
+
   <section id="perche">
-    <div class="wrap why">
-      <div class="rv">
-        <p class="eyebrow">Perché</p><h2>Nato perché 720p non basta</h2>
-        <p class="sub" style="margin-bottom:0">Condividere lo schermo su Discord gratis arriva a 720p: i testi si sfocano e nei giochi i fotogrammi al secondo non sono garantiti. {{NAME}} è nato per cambiare questo, senza abbonamenti: il video passa da un relay che gestisci tu e a ogni spettatore arriva la versione migliore che la sua connessione regge.</p>
-      </div>
-      <div class="rv"><div class="big">720<b>p</b>?</div>
-        <ul class="plain" style="margin-top:20px"><li>Facile: scegli lo schermo o la finestra, premi «Vai in diretta», condividi il link.</li><li>Alta qualità: risoluzione e fluidità fin dove la tua rete e il tuo computer arrivano.</li></ul></div>
+    <div class="wrap">
+      <p class="label mono rv">Perché {{NAME}}</p>
+      <h2 class="rv">Qualità alta, senza complicazioni.</h2>
+      <p class="lede rv">{{NAME}} nasce per condividere lo schermo senza accontentarsi: testi leggibili, immagini fluide e nessun abbonamento. Il video passa da un relay che gestisci tu, e a ogni spettatore arriva la versione migliore che la sua connessione regge.</p>
     </div>
   </section>
 
-  <section id="funzioni">
+  <section id="funzioni" style="padding-top:0">
     <div class="wrap">
-      <p class="eyebrow">Funzioni</p><h2>Quello che c'è già</h2>
-      <p class="sub">Funzioni presenti nell'app e nella pagina di chi guarda.</p>
-      <div class="grid">
-        <div class="card rv"><div class="ico">◎</div><h3>Cattura facile</h3><p>Condividi uno schermo intero o una singola finestra. Su Windows anche schede di acquisizione e webcam.</p></div>
-        <div class="card rv"><div class="ico">⇪</div><h3>Più spettatori, un solo upload</h3><p>Il relay inoltra il tuo video a tutti: invii ogni livello di qualità una volta, non una per spettatore.</p></div>
-        <div class="card rv"><div class="ico">◐</div><h3>Qualità per ogni spettatore</h3><p>Chi ha una buona rete vede la qualità piena, chi ne ha una peggiore scende di livello da solo, senza che il ritardo cresca.</p></div>
-        <div class="card rv"><div class="ico">✦</div><h3>Nitido</h3><p>Opzionale, sul dispositivo di chi guarda: se l'immagine è mostrata più grande di come arriva, la ingrandisce con AMD FidelityFX Super Resolution 1 (FSR 1) per testi e bordi più definiti.</p></div>
-        <div class="card rv"><div class="ico">♪</div><h3>Mixer audio</h3><p>Audio di sistema e microfono sono tracce separate, ognuna con il suo volume. Anche chi guarda può regolarli.</p></div>
-        <div class="card rv"><div class="ico">✎</div><h3>Annotazioni live</h3><p>Gli spettatori disegnano con penna ed evidenziatore sopra il video; i segni restano visibili per pochi secondi. Chi trasmette può disattivarle.</p></div>
-        <div class="card rv"><div class="ico">☰</div><h3>Preset per ogni uso</h3><p>Generico, testo/codice o gaming. Con «testo/codice» Nitido parte già acceso per chi guarda.</p></div>
-        <div class="card rv"><div class="ico">⚿</div><h3>Stanze con passcode</h3><p>Stanze aperte o protette da passcode. Puoi mostrarle nella pagina del server o tenerle private, condivise solo con il link.</p></div>
-        <div class="card rv"><div class="ico">⌂</div><h3>Self-hosted</h3><p>Il relay gira sul tuo server: scegli tu dominio e chi può trasmettere. Il codice è pubblico.</p></div>
+      <p class="label mono rv">Funzioni</p>
+      <h2 class="rv">Tutto quello che c'è già.</h2>
+      <div class="bento">
+        <div class="tile amber rv"><span class="n mono">01</span><h3>Cattura facile</h3><p>Uno schermo intero o una singola finestra. Su Windows anche schede di acquisizione e webcam.</p></div>
+        <div class="tile rv" style="--d:.08s"><span class="n mono">02</span><h3>Un solo upload</h3><p>Il relay inoltra il tuo video a tutti: ogni livello di qualità parte una volta sola, non una per spettatore.</p></div>
+        <div class="tile rv" style="--d:.16s"><span class="n mono">03</span><h3>Qualità per spettatore</h3><p>Chi ha una buona rete vede la qualità piena, chi ne ha una peggiore scende di livello da solo, senza che il ritardo cresca.</p></div>
+        <div class="tile dark wide rv"><span class="n mono">04</span><h3>Nitido</h3><p>Opzionale, sul dispositivo di chi guarda: quando l'immagine è mostrata più grande di come arriva, la ingrandisce con AMD FidelityFX Super Resolution 1 (FSR 1) per testi e bordi più definiti.</p></div>
+        <div class="tile wide rv" style="--d:.08s"><span class="n mono">05</span><h3>Mixer audio</h3><p>Audio di sistema e microfono sono tracce separate, ognuna con il suo volume. Anche chi guarda può regolarli.</p></div>
+        <div class="tile rv"><span class="n mono">06</span><h3>Annotazioni live</h3><p>Gli spettatori disegnano con penna ed evidenziatore sopra il video; i segni restano visibili per pochi secondi. Chi trasmette può disattivarle.</p></div>
+        <div class="tile rv" style="--d:.08s"><span class="n mono">07</span><h3>Preset per ogni uso</h3><p>Generico, testo/codice o gaming. Con «testo/codice» Nitido parte già acceso per chi guarda.</p></div>
+        <div class="tile rv" style="--d:.16s"><span class="n mono">08</span><h3>Stanze con passcode</h3><p>Stanze aperte o protette da passcode, visibili nella pagina del server oppure private, condivise solo con il link.</p></div>
       </div>
     </div>
   </section>
 
-  <section id="come">
+  <section id="come" style="background:var(--card); border-block:1.5px solid var(--line)">
     <div class="wrap">
-      <p class="eyebrow">Come funziona</p><h2>Tre passi, poi un link</h2>
-      <p class="sub">Niente account da creare per chi guarda.</p>
+      <p class="label mono rv">Come funziona</p>
+      <h2 class="rv">Tre passi, poi un link.</h2>
       <ol class="steps">
-        <li class="rv"><strong>Apri {{STUDIO}}</strong><span>Scegli lo schermo o la finestra, i volumi e il preset di qualità.</span></li>
-        <li class="rv"><strong>Vai in diretta</strong><span>Dai un nome alla stanza, con o senza passcode, e premi «Vai in diretta».</span></li>
-        <li class="rv"><strong>Condividi il link</strong><span>Chi guarda lo apre in Chrome o Edge: niente da installare, niente account.</span></li>
+        <li class="rv"><span class="k">01</span><strong>Apri {{STUDIO}}</strong><span>Scegli lo schermo o la finestra, i volumi e il preset di qualità.</span></li>
+        <li class="rv"><span class="k">02</span><strong>Vai in diretta</strong><span>Dai un nome alla stanza, con o senza passcode, e premi «Vai in diretta».</span></li>
+        <li class="rv"><span class="k">03</span><strong>Condividi il link</strong><span>Chi guarda lo apre in Chrome o Edge: niente da installare, niente account.</span></li>
       </ol>
-      <div class="shot rv" style="margin-top:48px"><img src="/img/studio-impostazioni.png" loading="lazy" width="2000" height="1430" alt="Impostazioni di {{STUDIO}}: stanza, passcode, sorgente video, audio, microfono e qualità"></div>
+      <div class="shot2 rv"><img src="/img/studio-impostazioni.png" loading="lazy" width="2000" height="1430" alt="Impostazioni di {{STUDIO}}: stanza, passcode, sorgente video, audio, microfono e qualità"></div>
     </div>
   </section>
 
   <section id="scarica">
     <div class="wrap">
-      <p class="eyebrow">Download</p><h2>Scarica {{STUDIO}}</h2>
-      <p class="sub">L'app per chi trasmette. Per guardare basta il browser.</p>
+      <p class="label mono rv">Download</p>
+      <h2 class="rv">Scarica {{STUDIO}}.</h2>
+      <p class="lede rv">L'app per chi trasmette. Per guardare basta il browser.</p>
       <div class="dl">
-        <div class="card rv">
+        <div class="pack dark rv">
           <h3>Windows</h3>
           <p>Serve una scheda grafica NVIDIA o AMD. Un solo file, senza installazione.</p>
-          <a class="btn primary" href="/lynx-studio.exe" download>Scarica per Windows</a>
+          <a class="btn" href="/lynx-studio.exe" download>Scarica per Windows</a>
         </div>
-        <div class="card rv" style="--d:.1s">
-          <span class="tag">Meno provata</span>
+        <div class="pack rv" style="--d:.1s">
+          <span class="chip">Meno provata</span>
           <h3>Mac</h3>
           <p>Mac con Apple Silicon, solo schermo intero. È la versione meno provata. L'app non è ancora notarizzata: al primo avvio macOS chiede di confermarla in Impostazioni di Sistema.</p>
-          <a class="btn" href="/streamer-download" download>Scarica per Mac</a>
+          <a class="btn solid" href="/streamer-download" download>Scarica per Mac</a>
         </div>
       </div>
-      <p class="note" style="margin-top:24px">Per guardare serve Chrome o Edge. Hai già il link di una stanza? <a href="/watch">Apri la pagina degli stream</a>.</p>
+      <p class="after">Per guardare serve Chrome o Edge. Hai già il link di una stanza? <a href="/watch">Apri la pagina degli stream</a>.</p>
     </div>
   </section>
 </main>
@@ -179,7 +221,8 @@
   const bar = () => hd.classList.toggle('on', scrollY > 12);
   addEventListener('scroll', bar, { passive: true }); bar();
   const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { threshold: .12, rootMargin: '0px 0px -40px' });
-  document.querySelectorAll('.rv').forEach((el, i) => { el.style.setProperty('--d', el.style.getPropertyValue('--d') || ((i % 3) * .08) + 's'); io.observe(el); });
+  document.querySelectorAll('.rv').forEach(el => io.observe(el));
+  document.querySelectorAll('.tile').forEach(t => t.addEventListener('pointermove', e => { const r = t.getBoundingClientRect(); t.style.setProperty('--x', e.clientX - r.left + 'px'); t.style.setProperty('--y', e.clientY - r.top + 'px'); }));
 </script>
 </body>
 </html>
