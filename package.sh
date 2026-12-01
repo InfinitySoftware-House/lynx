@@ -21,7 +21,14 @@ if grep -qi 'nonfree\|unredistributable' <<<"$license"; then
     exit 1
 fi
 
-cargo build --profile dist --bin lynx-stream
+# Keeps this Mac's folders (user name, project) out of the binary. The last match wins: widest first.
+# The variable's separator (0x1f) allows spaces in the folders.
+flags=
+sep=$'\x1f'
+for map in "$HOME=home" "${RUSTUP_HOME:-$HOME/.rustup}=rustup" "${CARGO_HOME:-$HOME/.cargo}=cargo" "$(pwd -P)=lynx"; do
+    flags+="${flags:+$sep}--remap-path-prefix=$map"
+done
+CARGO_ENCODED_RUSTFLAGS=$flags cargo build --profile dist --bin lynx-stream
 
 app="dist/Lynx Studio.app"
 bin="$app/Contents/MacOS"

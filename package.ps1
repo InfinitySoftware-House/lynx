@@ -26,7 +26,17 @@ if (-not (Test-Path $packed) -or -not (Test-Path "$packed.from") -or (Get-Conten
     Set-Content "$packed.from" $stamp
 }
 
-cargo build --profile dist --bin lynx-stream --features bundle-ffmpeg
+# Keeps this PC's folders (user name, project) out of the exe. The last match wins: widest first.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
+$rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { "$HOME\.rustup" }
+$remap = "$HOME=home", "$rustupHome=rustup", "$cargoHome=cargo", "$PSScriptRoot=lynx"
+# This variable replaces the rustflags of .cargo\config.toml, hence crt-static again.
+# Its separator (0x1f) allows spaces in the folders.
+$flags = @('-Ctarget-feature=+crt-static') + ($remap | ForEach-Object { "--remap-path-prefix=$_" })
+$previous = $env:CARGO_ENCODED_RUSTFLAGS
+$env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+try { cargo build --profile dist --bin lynx-stream --features bundle-ffmpeg }
+finally { $env:CARGO_ENCODED_RUSTFLAGS = $previous }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item target\dist\lynx-stream.exe dist\lynx-studio.exe -Force
 Write-Host "ready: $PSScriptRoot\dist\lynx-studio.exe"
