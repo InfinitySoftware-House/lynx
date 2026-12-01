@@ -70,6 +70,77 @@ pub struct StreamInit {
     /// Anti-stutter delay the viewer adds before showing and playing, in ms; 0 = none.
     #[serde(default)]
     pub buffer_ms: u32,
+    /// The picture is mostly text or code: viewers start with the sharpening upscaler on, unless
+    /// they chose otherwise.
+    #[serde(default)]
+    pub sharp: bool,
+}
+
+/// What the stream is for. Picks the defaults that trade fluidity against sharpness; every one
+/// can still be set by hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Profile {
+    /// Mixed content: 60 fps at the usual quality.
+    #[default]
+    General,
+    /// Text, code, documents: sharpness before motion.
+    Text,
+    /// Games: fluidity and a light load on the GPU the game is using.
+    Gaming,
+}
+
+impl Profile {
+    pub const ALL: [Profile; 3] = [Profile::General, Profile::Text, Profile::Gaming];
+    /// Command-line names, in `ALL` order.
+    pub const NAMES: [&'static str; 3] = ["general", "text", "gaming"];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize]
+    }
+
+    pub fn parse(name: &str) -> Option<Profile> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    pub fn fps(self) -> u32 {
+        if self == Profile::Text { 30 } else { 60 }
+    }
+
+    pub fn buffer_ms(self) -> u32 {
+        if self == Profile::Gaming { 100 } else { 150 }
+    }
+
+    /// Simulcast layers for `default` (`source,1080:10000,...`). Text stays readable only on
+    /// large pictures, so the layers under 720p are left out.
+    pub fn layers(self, default: &str) -> String {
+        if self != Profile::Text {
+            return default.to_string();
+        }
+        let big = |item: &&str| {
+            let h = item.split(':').next().unwrap_or("").trim();
+            h == "source" || h.parse::<u32>().is_ok_and(|h| h >= 720)
+        };
+        default.split(',').filter(big).collect::<Vec<_>>().join(",")
+    }
+
+    /// Constant-quality target of NVENC (AV1 scale 0-63, H.264 scale 0-51; lower = sharper).
+    pub fn cq(self, av1: bool) -> u32 {
+        match (self == Profile::Text, av1) {
+            (true, true) => 18,
+            (true, false) => 16,
+            (false, true) => 24,
+            (false, false) => 21,
+        }
+    }
+
+    /// Games leave GPU time to the game: one NVENC preset below the best for any size.
+    pub fn nvenc_preset(self, height: u32) -> &'static str {
+        if height > 1440 || self == Profile::Gaming { "p5" } else { "p7" }
+    }
+
+    pub fn sharp(self) -> bool {
+        self == Profile::Text
+    }
 }
 
 /// First message from the streamer on its control stream.
@@ -110,6 +181,38 @@ mod tests {
         assert_eq!(old.buffer_ms, 0);
         let sent = serde_json::to_value(StreamInit { buffer_ms: 250, ..old }).unwrap();
         assert_eq!(sent["buffer_ms"], 250);
+    }
+
+    #[test]
+    fn profiles_trade_sharpness_for_fluidity() {
+        assert_eq!(Profile::parse("text"), Some(Profile::Text));
+        assert_eq!(Profile::parse("nope"), None);
+        for p in Profile::ALL {
+            assert_eq!(Profile::parse(p.name()), Some(p));
+        }
+        assert_eq!(Profile::default().fps(), 60, "the default keeps the old behavior");
+        assert_eq!(Profile::default().cq(true), 24);
+        assert!(Profile::Text.fps() < Profile::Gaming.fps());
+        assert!(Profile::Text.cq(true) < Profile::General.cq(true));
+        assert!(Profile::Text.cq(false) < Profile::General.cq(false));
+        assert!(Profile::Text.sharp() && !Profile::Gaming.sharp() && !Profile::General.sharp());
+        assert_eq!(Profile::General.nvenc_preset(1080), "p7");
+        assert_eq!(Profile::Gaming.nvenc_preset(1080), "p5");
+        assert_eq!(Profile::Text.nvenc_preset(2160), "p5");
+    }
+
+    #[test]
+    fn text_layers_drop_the_small_ones() {
+        let win = "source,1080:10000,720:4000,480:1500";
+        assert_eq!(Profile::Text.layers(win), "source,1080:10000,720:4000");
+        assert_eq!(Profile::Text.layers("source,720:4000,480:1500"), "source,720:4000");
+        assert_eq!(Profile::Gaming.layers(win), win);
+    }
+
+    #[test]
+    fn sharp_hint_defaults_to_off() {
+        let old: StreamInit = serde_json::from_str(r#"{"layers":[],"audio":true}"#).unwrap();
+        assert!(!old.sharp);
     }
 
     #[test]

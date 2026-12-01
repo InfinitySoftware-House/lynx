@@ -546,12 +546,13 @@ mod app {
 
     use anyhow::{Context, Result, bail};
     use bytes::Bytes;
-    use clap::Parser;
+    use clap::{CommandFactory, FromArgMatches, Parser};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use lynx::{
         AUDIO_MIC, AUDIO_SYSTEM, Header, KIND_AUDIO, KIND_VIDEO, LayerInfo, MAX_FRAME, PubHello, StreamInit, Upload,
         frame_json,
     };
+    use lynx::Profile;
     use tokio::{
         io::{AsyncRead, AsyncReadExt, BufReader},
         process::Command,
@@ -626,6 +627,11 @@ mod app {
         /// Same, by window handle: how the settings window passes its choice.
         #[arg(long, hide = true, conflicts_with_all = ["monitor", "window"])]
         pub(crate) hwnd: Option<u64>,
+        /// What the stream is for: `general`, `text` (text and code: sharper, 30 fps, no layers
+        /// under 720p) or `gaming` (60 fps, lighter on the GPU). Sets the defaults of --fps,
+        /// --layers and --buffer-ms; whatever you pass yourself wins.
+        #[arg(long, value_parser = Profile::NAMES, default_value = Profile::NAMES[0])]
+        profile: String,
         #[arg(long, default_value_t = 60)]
         fps: u32,
         /// Simulcast layers, best first: `source[:kbps]` then `height:kbps` entries.
@@ -787,6 +793,57 @@ mod app {
         assert!(Args::try_parse_from(["x", "--room=r", "--token=t", "--server=https://h", "--max-kbps=90000"]).is_err());
     }
 
+    impl Args {
+        fn profile(&self) -> Profile {
+            Profile::parse(&self.profile).unwrap_or_default()
+        }
+    }
+
+    /// Parses the command line; the profile fills in `--fps`, `--layers` and `--buffer-ms` where
+    /// they were not given.
+    fn try_parse_args<I: IntoIterator<Item = T>, T: Into<std::ffi::OsString> + Clone>(it: I) -> Result<Args, clap::Error> {
+        let m = Args::command().try_get_matches_from(it)?;
+        let mut a = Args::from_arg_matches(&m)?;
+        let unset = |id: &str| m.value_source(id) == Some(clap::parser::ValueSource::DefaultValue);
+        let p = a.profile();
+        if unset("fps") {
+            a.fps = p.fps();
+        }
+        if unset("layers") {
+            a.layers = p.layers(DEFAULT_LAYERS);
+        }
+        if unset("buffer_ms") {
+            a.buffer_ms = p.buffer_ms();
+        }
+        Ok(a)
+    }
+
+    fn parse_args<I: IntoIterator<Item = std::ffi::OsString>>(it: I) -> Args {
+        try_parse_args(it).unwrap_or_else(|e| e.exit())
+    }
+
+    #[cfg(test)]
+    mod profile_tests {
+        use super::*;
+
+        fn args(extra: &[&str]) -> Args {
+            try_parse_args(["x", "--room=r", "--token=t", "--server=https://h"].into_iter().chain(extra.iter().copied())).unwrap()
+        }
+
+        #[test]
+        fn profile_sets_defaults_and_explicit_flags_win() {
+            let general = args(&[]);
+            assert_eq!((general.fps, general.buffer_ms, general.layers.as_str()), (60, 150, DEFAULT_LAYERS));
+            let text = args(&["--profile=text"]);
+            assert_eq!(text.fps, 30);
+            assert!(!text.layers.contains("480"), "{}", text.layers);
+            assert_eq!(args(&["--profile=gaming"]).buffer_ms, 100);
+            let own = args(&["--profile=text", "--fps=60", "--layers=source", "--buffer-ms=0"]);
+            assert_eq!((own.fps, own.layers.as_str(), own.buffer_ms), (60, "source", 0));
+            assert!(try_parse_args(["x", "--room=r", "--token=t", "--server=https://h", "--profile=x"]).is_err());
+        }
+    }
+
     struct Layer {
         width: u32,
         height: u32,
@@ -800,7 +857,7 @@ mod app {
 
     #[tokio::main]
     pub async fn main() -> Result<()> {
-        let mut a = Args::parse();
+        let mut a = parse_args(std::env::args_os());
         #[cfg(all(windows, feature = "bundle-ffmpeg"))]
         if a.ffmpeg == "ffmpeg" {
             a.ffmpeg = bundled_ffmpeg().context("unpacking ffmpeg")?;
@@ -819,7 +876,7 @@ mod app {
         }
         let (capture, sw, sh, fps) = select_capture(&a).await?;
         if a.preset == "auto" {
-            a.preset = if sh > 1440 { "p5" } else { "p7" }.into();
+            a.preset = a.profile().nvenc_preset(sh).into();
         }
         let mut layers = plan_layers(&a.layers, sw, sh, &a.codec)?;
         if let Some(k) = a.max_kbps {
@@ -839,6 +896,7 @@ mod app {
                 .collect(),
             audio: !a.no_audio || a.mic || a.mic_device.is_some(),
             buffer_ms: a.buffer_ms,
+            sharp: a.profile().sharp(),
         };
         eprintln!("viewer buffer: {} ms", init.buffer_ms);
         for l in &init.layers {
@@ -1574,7 +1632,7 @@ mod app {
             // up to the maximum. cq scales differ: AV1 0-63, H.264 0-51.
             // forced-idr: forced keyframes must be real IDR/KEY frames (with sequence header), not intra-only.
             // multipass qres + AQ: measurably better quality, still far below the GPU's budget.
-            let cq = if a.codec == "av1" { 24 } else { 21 };
+            let cq = a.profile().cq(a.codec == "av1");
             let mut o = format!(
                 "-preset {} -tune ull -rc vbr -cq {cq} -zerolatency 1 -delay 0 -multipass qres -spatial-aq 1 -temporal-aq 1 -forced-idr 1",
                 a.preset
