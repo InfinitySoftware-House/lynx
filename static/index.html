@@ -120,6 +120,7 @@
   #controls #fsrbtn { width:auto; padding:0 8px; font:600 12px/1 var(--mono); }
   #controls #fsrbtn:disabled { opacity:.4; cursor:default; }
   #controls #sharp { width:72px; }
+  #controls #sharp:disabled { opacity:.4; }
   /* Mixer: system sound and microphone, each with its own level. */
   #mixer { position:absolute; right:12px; bottom:56px; display:grid; grid-template-columns:auto 120px; align-items:center; gap:4px 8px; padding:10px 12px; border-radius:8px; background:#000000e6; font-size:13px; }
   #mixer[hidden] { display:none; }
@@ -924,6 +925,9 @@ function upscale(source = canvas) {
   const active = ready && picture && k > 1.001;
   view.hidden = !active;
   fsrNote = !fsrOn ? '' : !ready ? 'Nitido non disponibile' : picture && !active ? 'Nitido fermo: video non ingrandito' : '';
+  // The slider does nothing while the upscaler is stopped: say why instead.
+  $('#sharp').disabled = !active;
+  $('#sharp').title = fsrNote || "Quanto rendere nitida l'immagine";
   if (!active) return;
   const ow = Math.round(w * k), oh = Math.round(h * k);
   fsrNote = `Nitido ${w}×${h} → ${ow}×${oh}`;
@@ -950,8 +954,7 @@ function upscale(source = canvas) {
   gl.bindTexture(gl.TEXTURE_2D, fsr.mid);
   gl.useProgram(fsr.rcas);
   gl.uniform2i(fsr.offset, x, y);
-  // The slider covers AMD's useful range, from 2 stops below the maximum up to it.
-  gl.uniform1f(fsr.sharpness, 2 ** (-2 * (1 - sharp)));
+  gl.uniform1f(fsr.sharpness, sharp); // from none to AMD's maximum
   gl.viewport(x, y, ow, oh);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
