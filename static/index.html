@@ -607,6 +607,8 @@ async function readControl(t) {
 function onInit(i) {
   init = i; flushBuffer(); resetVideo(); resetAudio();
   delay = Math.min(1000, (i && i.buffer_ms) || 0);
+  // Text and code: Nitido starts on, unless this viewer already chose.
+  if (store.get('fsr') === null) setFsr(!!(i && i.sharp));
   blank();
   const sel = $('#layer'), layers = i ? i.layers : [];
   sel.length = 1;

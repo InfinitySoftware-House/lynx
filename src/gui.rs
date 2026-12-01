@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Stroke, StrokeKind, TextStyle, pos2, vec2,
 };
-use lynx::{AUDIO_MIC, AUDIO_SYSTEM};
+use lynx::{AUDIO_MIC, AUDIO_SYSTEM, Profile};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::{
@@ -117,6 +117,8 @@ struct Settings {
     hear: bool,
     /// Show in this window what is being sent.
     show_preview: bool,
+    /// What the stream is for: `general`, `text` or `gaming` (see `Profile`).
+    profile: String,
     fps: u32,
     layers: String,
     /// Highest bitrate of the full-resolution layer; 0 = chosen from the resolution.
@@ -158,6 +160,7 @@ impl Default for Settings {
             mic_volume: 100,
             hear: true,
             show_preview: true,
+            profile: Profile::General.name().into(),
             fps: 60,
             layers: DEFAULT_LAYERS.into(),
             max_mbps: 0,
@@ -286,6 +289,7 @@ impl Settings {
             format!("--server={}", trimmed(&self.server)),
             format!("--room={}", self.room.trim()),
             self.source_arg(),
+            format!("--profile={}", self.profile),
             format!("--fps={}", self.fps),
             format!("--layers={}", self.layers.trim()),
             format!("--codec={}", self.codec),
@@ -682,6 +686,28 @@ impl App {
             hint(ui, "Vedi qui ciò che mandi, anche prima della diretta. Spegnila se il computer fatica.");
         });
         card(ui, "Qualità", |ui| {
+            let was = Profile::parse(&s.profile).unwrap_or_default();
+            let mut profile = was;
+            segmented(
+                ui,
+                &mut profile,
+                &[(Profile::General, "Generico"), (Profile::Text, "Testo/codice"), (Profile::Gaming, "Gaming")],
+            );
+            // Choosing one sets FPS, layer e buffer, which stay editable below.
+            if profile != was || Profile::parse(&s.profile).is_none() {
+                s.profile = profile.name().into();
+                s.fps = profile.fps();
+                s.layers = profile.layers(DEFAULT_LAYERS);
+                s.buffer_ms = profile.buffer_ms();
+            }
+            hint(
+                ui,
+                match profile {
+                    Profile::General => "60 fps con la qualità di sempre.",
+                    Profile::Text => "Più nitido, 30 fps, niente layer sotto i 720p. Chi guarda parte con Nitido acceso.",
+                    Profile::Gaming => "60 fps, buffer più corto e encoder più leggero per lasciare la GPU al gioco.",
+                },
+            );
             let label = caption(ui, "Bitrate massimo");
             let auto_or_mbps = |v: f64, _| if v < 0.5 { "auto".to_string() } else { format!("{v:.0} Mbps") };
             ui.spacing_mut().slider_width = ui.available_width() - 90.0;
@@ -1593,6 +1619,8 @@ mod tests {
         assert_eq!(parsed.server, "https://h:1");
         assert_eq!(parsed.max_kbps, None, "auto sends no limit");
         assert_eq!(parsed.buffer_ms, 150);
+        let text = Settings { profile: "text".into(), fps: 30, ..ready() }.command(Path::new("x"));
+        assert!(text.get_args().any(|a| a == "--profile=text"));
         let off = Settings { buffer_ms: 0, ..ready() }.command(Path::new("x"));
         assert!(off.get_args().any(|a| a == "--buffer-ms=0"));
         let fast = Settings { max_mbps: 500, ..ready() }.command(Path::new("x"));

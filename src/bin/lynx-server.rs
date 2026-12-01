@@ -818,7 +818,7 @@ mod tests {
         let conn = dial(port, hash, "pub/r?token=t").await;
         let (mut ctl, from_relay) = conn.open_bi().await.unwrap().await.unwrap();
         let layer = |height| LayerInfo { codec: "avc1.640028".into(), width: height * 16 / 9, height, fps: 60, kbps: height };
-        let init = StreamInit { layers: heights.iter().map(|h| layer(*h)).collect(), audio: false, buffer_ms: 0 };
+        let init = StreamInit { layers: heights.iter().map(|h| layer(*h)).collect(), audio: false, buffer_ms: 0, sharp: false };
         let hello = PubHello { password: None, listed: false, pausable, init };
         ctl.write_all(&frame_json(&hello)).await.unwrap();
         let room = st.room("r");
@@ -951,7 +951,7 @@ mod tests {
             let r = st.room(name);
             let password = (name == "a").then(|| "x".to_string());
             r.access.send_replace(Access { password, listed });
-            r.init.send_replace(live.then(|| StreamInit { layers: vec![], audio: false, buffer_ms: 0 }));
+            r.init.send_replace(live.then(|| StreamInit { layers: vec![], audio: false, buffer_ms: 0, sharp: false }));
         }
         let got: Vec<_> = st.listing().iter().map(|v| (v["name"].clone(), v["locked"].clone())).collect();
         assert_eq!(got, [("a".into(), true.into()), ("b".into(), false.into())]);

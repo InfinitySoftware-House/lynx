@@ -131,6 +131,8 @@ Idee di prodotto, tutte senza canali. Da valutare, non ancora impegni.
 
 ### Qualità e banda
 
+- [x] **M** Preset di qualità scelti dallo streamer (generico, testo/codice, gaming); con "testo/codice" i
+      viewer partono con Nitido acceso. Valori da tarare con VMAF. (streamer, pagina)
 - [ ] **M** Qualità a richiesta lato spettatore: risoluzione, fps, modalità Nitido.
 - [ ] **M** Regione ad alta qualità scelta dallo streamer (testo, minimappa) a parità di bitrate.
 - [ ] **G** Modalità testo/codice: invia delta testuali nitidi a banda quasi zero.
