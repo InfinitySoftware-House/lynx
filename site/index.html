@@ -51,7 +51,7 @@
   .hero .top { display:grid; grid-template-columns:1.55fr 1fr; gap:48px; align-items:end; }
   .hero h1 { margin:18px 0 0; font-size:clamp(42px, 7vw, 92px); line-height:.95; letter-spacing:-.05em; font-weight:800; }
   .hero h1 .hl { position:relative; display:inline-block; z-index:0; }
-  .hero h1 .hl { color:#14120f; padding:0 .12em; margin:0 -.04em; animation:ink 1.4s steps(1, end) backwards; }
+  .hero h1 .hl { color:#14120f; padding:0 .12em; margin:0 -.04em; animation:ink .8s .6s var(--ease) backwards; }
   @keyframes ink { from { color:var(--ink); } }
   .hero h1 .hl::after { content:""; position:absolute; inset:.1em 0 .0em 0; z-index:-1; background:var(--amber); border-radius:.12em; transform-origin:left; transform:rotate(-1.2deg) scaleX(0); animation:draw .8s .6s var(--ease) forwards; }
   @keyframes draw { to { transform:rotate(-1.2deg) scaleX(1); } }
@@ -86,6 +86,87 @@
   .tile.amber, .tile.amber h3 { color:#14120f; }
   .tile.amber p, .tile.amber .n { color:#14120fb3; }
 
+
+  /* full-card looping scene behind each card of "Funzioni" */
+  .tile > .bg { position:absolute; inset:0; z-index:0; overflow:hidden; pointer-events:none; color:var(--amber); }
+  .tile > :not(.bg) { z-index:1; }
+  .tile.amber > .bg { color:#14120f; }
+  .bg svg { position:absolute; inset:0; width:100%; height:100%; }
+  .bg i, .bg b, .bg u { position:absolute; display:block; text-decoration:none; }
+  /* keep the scene out of the text: visible in the top band and on the right edge only */
+  .bg.b1, .bg.b2, .bg.b6, .bg.b7, .bg.b8 { -webkit-mask-image:linear-gradient(to bottom, #000 0, #000 24%, transparent 44%), linear-gradient(to left, #000 0, #000 22%, transparent 40%); mask-image:linear-gradient(to bottom, #000 0, #000 24%, transparent 44%), linear-gradient(to left, #000 0, #000 22%, transparent 40%); }
+  .bg.b3, .bg.b5 { opacity:.7; }
+  @media (max-width:1100px) { .b8 svg { width:72px; height:84px; right:10px; bottom:8px; } }
+  .tile h3, .tile p, .tile .n { text-shadow:0 0 14px var(--card); }
+  .tile.dark h3, .tile.dark p, .tile.dark .n { text-shadow:0 0 14px var(--blk); }
+  .tile.amber h3, .tile.amber p, .tile.amber .n { text-shadow:0 0 14px var(--amber); }
+
+  /* 01 viewfinder: a selection that morphs between full screen and window, scan line sweeping */
+  .b1 .sel { inset:18% 12%; border:2px solid currentColor; border-radius:10px; opacity:.45; animation:b1sel 6s var(--ease) infinite; }
+  .b1 .sel::before, .b1 .sel::after { content:""; position:absolute; width:18px; height:18px; border:3px solid currentColor; }
+  .b1 .sel::before { left:-3px; top:-3px; border-right:0; border-bottom:0; border-radius:8px 0 0 0; }
+  .b1 .sel::after { right:-3px; bottom:-3px; border-left:0; border-top:0; border-radius:0 0 8px 0; }
+  .b1 .scan { left:0; right:0; top:0; height:2px; background:linear-gradient(90deg, transparent, currentColor, transparent); opacity:.5; animation:b1scan 3s linear infinite; }
+  .b1 .px { right:14%; top:30%; width:8px; height:8px; border-radius:50%; background:currentColor; opacity:.5; animation:b1px 6s ease-in-out infinite; }
+  @keyframes b1sel { 0%,100% { inset:6% 4%; } 35%,60% { inset:24% 42% 14% 8%; } }
+  @keyframes b1scan { from { transform:translateY(0); } to { transform:translateY(230px); } }
+  @keyframes b1px { 0%,100% { transform:scale(0); } 40%,60% { transform:scale(1.6); } }
+
+  /* 02 one source fans out to many viewers */
+  .b2 path { fill:none; stroke:currentColor; stroke-opacity:.18; stroke-width:1.5; stroke-dasharray:3 5; }
+  .b2 circle.src { fill:currentColor; opacity:.7; animation:b2pulse 2s ease-in-out infinite; transform-origin:30px 110px; }
+  .b2 circle.dst { fill:none; stroke:currentColor; stroke-opacity:.5; stroke-width:2; }
+  .b2 .pk { offset-rotate:0deg; width:7px; height:7px; border-radius:50%; background:currentColor; left:0; top:0; opacity:0; animation:b2go 2.6s linear infinite; }
+  .b2 .pk.a { offset-path:path("M30 110 C110 110 180 40 340 40"); }
+  .b2 .pk.b { offset-path:path("M30 110 C110 110 220 110 340 110"); animation-delay:.3s; }
+  .b2 .pk.c { offset-path:path("M30 110 C110 110 180 180 340 180"); animation-delay:.6s; }
+  .b2 .pk.a2 { offset-path:path("M30 110 C110 110 180 40 340 40"); animation-delay:1.3s; }
+  .b2 .pk.b2 { offset-path:path("M30 110 C110 110 220 110 340 110"); animation-delay:1.6s; }
+  .b2 .pk.c2 { offset-path:path("M30 110 C110 110 180 180 340 180"); animation-delay:1.9s; }
+  @keyframes b2go { 0% { offset-distance:0; opacity:0; } 12% { opacity:.9; } 88% { opacity:.9; } 100% { offset-distance:100%; opacity:0; } }
+  @keyframes b2pulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.5); } }
+
+  /* 03 quality ladder: bars fill, level steps down and up */
+  .b3 i { bottom:0; width:12%; background:currentColor; border-radius:6px 6px 0 0; opacity:.14; animation:b3 6s var(--ease) infinite; }
+  .b3 i:nth-child(1) { left:46%; height:22%; } .b3 i:nth-child(2) { left:60%; height:42%; animation-delay:.15s; } .b3 i:nth-child(3) { left:74%; height:62%; animation-delay:.3s; } .b3 i:nth-child(4) { left:88%; height:84%; animation-delay:.45s; }
+  @keyframes b3 { 0% { transform:scaleY(.05); opacity:.1; } 25%,55% { transform:scaleY(1); opacity:.5; } 70% { transform:scaleY(1); opacity:.14; } 100% { transform:scaleY(.05); opacity:.1; } }
+  .b3 i { transform-origin:bottom; }
+  .b3 .lv { left:0; right:0; height:2px; bottom:0; background:currentColor; opacity:.25; animation:b3lv 6s var(--ease) infinite; }
+  @keyframes b3lv { 0%,100% { transform:translateY(0); } 30%,50% { transform:translateY(-110px); } 70% { transform:translateY(-50px); } }
+
+  /* 04 Nitido: one big "Aa" that slowly comes into focus and softens again */
+  .b4 .aa { right:3%; top:-8%; font:800 150px/1 var(--mono); letter-spacing:-.08em; color:var(--amber); opacity:.3; filter:blur(12px); animation:b4 6s ease-in-out infinite; }
+  @keyframes b4 { 0%,100% { filter:blur(12px); opacity:.22; } 45%,60% { filter:blur(0); opacity:.36; } }
+
+  /* 05 audio mixer: full-width equaliser */
+  .b5 { display:flex; align-items:flex-end; gap:12px; padding:0 18px; }
+  .b5 i { position:static; flex:1; min-width:3px; height:55%; background:linear-gradient(currentColor, transparent); border-radius:4px 4px 0 0; opacity:.3; transform-origin:bottom; animation:b5 1.2s ease-in-out infinite alternate; }
+  .b5 i:nth-child(odd) { animation-duration:1.8s; animation-delay:-.6s; } .b5 i:nth-child(3n) { height:50%; }
+  @keyframes b5 { from { transform:scaleY(.12); } to { transform:scaleY(1); } }
+
+  /* 06 live annotations: strokes drawn over the card */
+  .b6 path { fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; }
+  .b6 .pen { stroke-width:3.5; stroke-opacity:.5; stroke-dasharray:420; animation:b6a 7s ease-in-out infinite; }
+  .b6 .ring { stroke-width:3; stroke-opacity:.5; stroke-dasharray:260; animation:b6b 7s ease-in-out infinite; }
+  .b6 .hi { stroke-width:16; stroke-opacity:.22; stroke-dasharray:260; animation:b6c 7s ease-in-out infinite; }
+  @keyframes b6a { 0% { stroke-dashoffset:420; opacity:1; } 25%,80% { stroke-dashoffset:0; opacity:1; } 100% { stroke-dashoffset:0; opacity:0; } }
+  @keyframes b6b { 0%,20% { stroke-dashoffset:260; opacity:1; } 45%,80% { stroke-dashoffset:0; opacity:1; } 100% { stroke-dashoffset:0; opacity:0; } }
+  @keyframes b6c { 0%,40% { stroke-dashoffset:260; opacity:1; } 65%,80% { stroke-dashoffset:0; opacity:1; } 100% { stroke-dashoffset:0; opacity:0; } }
+
+  /* 07 presets: a selector hops between three options */
+  .b7 u { right:14px; width:84px; height:24px; border:2px solid currentColor; border-radius:99px; opacity:.28; font:600 10px/20px var(--mono); text-align:center; letter-spacing:.04em; }
+  .b7 u:nth-child(1) { top:12px; } .b7 u:nth-child(2) { top:42px; } .b7 u:nth-child(3) { top:72px; }
+  .b7 i { right:14px; top:12px; width:84px; height:24px; border-radius:99px; background:currentColor; opacity:.32; animation:b7 6s var(--ease) infinite; }
+  @keyframes b7 { 0%,25% { transform:translateY(0); } 33%,58% { transform:translateY(30px); } 66%,92% { transform:translateY(60px); } 100% { transform:translateY(0); } }
+
+  /* 08 passcode: dots typed, then the lock opens */
+  .b8 svg { inset:auto; right:12px; bottom:8px; width:96px; height:112px; overflow:visible; }
+  .b8 .sh { fill:none; stroke:currentColor; stroke-opacity:.5; stroke-width:9; stroke-linecap:round; transform-origin:82px 66px; animation:b8s 6s cubic-bezier(.5,0,.2,1) infinite; }
+  .b8 .bd { fill:url(#lk); }
+  .b8 .hl { fill:none; stroke:#fff; stroke-opacity:.35; stroke-width:3.5; stroke-linecap:round; }
+  .b8 .kh { fill:var(--card); animation:b8k 6s ease-in-out infinite; }
+  @keyframes b8s { 0%,30% { transform:translateY(0) rotate(0); } 42%,72% { transform:translateY(-12px) rotate(-26deg); } 86%,100% { transform:translateY(0) rotate(0); } }
+  @keyframes b8k { 0%,30%,86%,100% { opacity:1; } 42%,72% { opacity:.55; } }
   .steps { margin:56px 0 0; padding:0; list-style:none; border-top:1.5px solid var(--ink); }
   .steps li { display:grid; grid-template-columns:120px 1fr 1.2fr; gap:24px; align-items:baseline; padding:30px 0; border-bottom:1.5px solid var(--line); transition:padding .35s var(--ease), background .3s; }
   .steps li:hover { padding-left:18px; background:var(--amber-soft); }
@@ -145,22 +226,22 @@
         <div class="cta">
           <a class="btn solid" href="#scarica">Scarica {{STUDIO}}</a>
         </div>
-        <p class="meta">Gratuito e open source, licenza MIT.</p>
+        <p class="meta">Completamente open source, con licenza MIT. Gratuito.</p>
       </div>
     </div>
     <a class="cue mono" href="#perche" aria-label="Scorri"><span>Scorri</span><i></i></a>
   </div>
 
   <div class="ticker" aria-hidden="true"><div>
-    <span>Cattura di schermo e finestre</span><span>Più spettatori, un solo upload</span><span>Qualità per ogni spettatore</span><span>Nitido (FSR 1)</span><span>Mixer audio</span><span>Annotazioni live</span><span>Stanze con passcode</span><span>Self-hosted</span>
-    <span>Cattura di schermo e finestre</span><span>Più spettatori, un solo upload</span><span>Qualità per ogni spettatore</span><span>Nitido (FSR 1)</span><span>Mixer audio</span><span>Annotazioni live</span><span>Stanze con passcode</span><span>Self-hosted</span>
+    <span>Cattura di schermo e finestre</span><span>Più spettatori, un solo upload</span><span>Qualità per ogni spettatore</span><span>Nitido (FSR 1)</span><span>Mixer audio</span><span>Annotazioni live</span><span>Stanze con passcode</span><span>Self-hosted</span><span>Completamente open source</span>
+    <span>Cattura di schermo e finestre</span><span>Più spettatori, un solo upload</span><span>Qualità per ogni spettatore</span><span>Nitido (FSR 1)</span><span>Mixer audio</span><span>Annotazioni live</span><span>Stanze con passcode</span><span>Self-hosted</span><span>Completamente open source</span>
   </div></div>
 
   <section id="perche">
     <div class="wrap">
       <p class="label mono rv">Perché {{NAME}}</p>
       <h2 class="rv">Qualità alta, senza complicazioni.</h2>
-      <p class="lede rv">{{NAME}} nasce per condividere lo schermo senza accontentarsi: testi leggibili, immagini fluide e nessun abbonamento. Il video passa da un relay che gestisci tu, e a ogni spettatore arriva la versione migliore che la sua connessione regge.</p>
+      <p class="lede rv">{{NAME}} nasce per condividere lo schermo senza accontentarsi: testi leggibili, immagini fluide e nessun abbonamento. Il video passa da un relay che gestisci tu, tutto il codice è open source, e a ogni spettatore arriva la versione migliore che la sua connessione regge.</p>
     </div>
   </section>
 
@@ -169,14 +250,14 @@
       <p class="label mono rv">Funzioni</p>
       <h2 class="rv">Tutto quello che c'è già.</h2>
       <div class="bento">
-        <div class="tile amber rv"><span class="n mono">01</span><h3>Cattura facile</h3><p>Uno schermo intero o una singola finestra. Su Windows anche schede di acquisizione e webcam.</p></div>
-        <div class="tile rv" style="--d:.08s"><span class="n mono">02</span><h3>Un solo upload</h3><p>Il relay inoltra il tuo video a tutti: ogni livello di qualità parte una volta sola, non una per spettatore.</p></div>
-        <div class="tile rv" style="--d:.16s"><span class="n mono">03</span><h3>Qualità per spettatore</h3><p>Chi ha una buona rete vede la qualità piena, chi ne ha una peggiore scende di livello da solo, senza che il ritardo cresca.</p></div>
-        <div class="tile dark wide rv"><span class="n mono">04</span><h3>Nitido</h3><p>Opzionale, sul dispositivo di chi guarda: quando l'immagine è mostrata più grande di come arriva, la ingrandisce con AMD FidelityFX Super Resolution 1 (FSR 1) per testi e bordi più definiti.</p></div>
-        <div class="tile wide rv" style="--d:.08s"><span class="n mono">05</span><h3>Mixer audio</h3><p>Audio di sistema e microfono sono tracce separate, ognuna con il suo volume. Anche chi guarda può regolarli.</p></div>
-        <div class="tile rv"><span class="n mono">06</span><h3>Annotazioni live</h3><p>Gli spettatori disegnano con penna ed evidenziatore sopra il video; i segni restano visibili per pochi secondi. Chi trasmette può disattivarle.</p></div>
-        <div class="tile rv" style="--d:.08s"><span class="n mono">07</span><h3>Preset per ogni uso</h3><p>Generico, testo/codice o gaming. Con «testo/codice» Nitido parte già acceso per chi guarda.</p></div>
-        <div class="tile rv" style="--d:.16s"><span class="n mono">08</span><h3>Stanze con passcode</h3><p>Stanze aperte o protette da passcode, visibili nella pagina del server oppure private, condivise solo con il link.</p></div>
+        <div class="tile amber rv"><div class="bg b1" aria-hidden="true"><i class="sel"></i></div><span class="n mono">01</span><h3>Cattura facile</h3><p>Uno schermo intero o una singola finestra. Su Windows anche schede di acquisizione e webcam.</p></div>
+        <div class="tile rv" style="--d:.08s"><div class="bg b2" aria-hidden="true"><svg viewBox="0 0 360 220" preserveAspectRatio="xMaxYMid slice"><path d="M30 110 C110 110 180 40 340 40"/><path d="M30 110 C110 110 220 110 340 110"/><path d="M30 110 C110 110 180 180 340 180"/><circle class="src" cx="30" cy="110" r="7"/><circle class="dst" cx="340" cy="40" r="9"/><circle class="dst" cx="340" cy="110" r="9"/><circle class="dst" cx="340" cy="180" r="9"/></svg><i class="pk a"></i><i class="pk b"></i><i class="pk c"></i><i class="pk a2"></i><i class="pk b2"></i><i class="pk c2"></i></div><span class="n mono">02</span><h3>Un solo upload</h3><p>Il relay inoltra il tuo video a tutti: ogni livello di qualità parte una volta sola, non una per spettatore.</p></div>
+        <div class="tile rv" style="--d:.16s"><div class="bg b3" aria-hidden="true"><i></i><i></i><i></i><i></i><i class="lv"></i></div><span class="n mono">03</span><h3>Qualità per spettatore</h3><p>Chi ha una buona rete vede la qualità piena, chi ne ha una peggiore scende di livello da solo, senza che il ritardo cresca.</p></div>
+        <div class="tile dark wide rv"><div class="bg b4" aria-hidden="true"><i class="aa">Aa</i></div><span class="n mono">04</span><h3>Nitido</h3><p>Opzionale, sul dispositivo di chi guarda: quando l'immagine è mostrata più grande di come arriva, la ingrandisce con AMD FidelityFX Super Resolution 1 (FSR 1) per testi e bordi più definiti.</p></div>
+        <div class="tile wide rv" style="--d:.08s"><div class="bg b5" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="n mono">05</span><h3>Mixer audio</h3><p>Audio di sistema e microfono sono tracce separate, ognuna con il suo volume. Anche chi guarda può regolarli.</p></div>
+        <div class="tile rv"><div class="bg b6" aria-hidden="true"><svg viewBox="0 0 360 220" preserveAspectRatio="xMaxYMax slice"><path class="hi" d="M190 168 L340 150"/><path class="pen" d="M180 190 C220 120 240 200 270 110 S320 60 345 40"/><path class="ring" d="M300 96 C340 70 355 130 318 150 C285 168 262 120 300 96"/></svg></div><span class="n mono">06</span><h3>Annotazioni live</h3><p>Gli spettatori disegnano con penna ed evidenziatore sopra il video; i segni restano visibili per pochi secondi. Chi trasmette può disattivarle.</p></div>
+        <div class="tile rv" style="--d:.08s"><div class="bg b7" aria-hidden="true"><u>GENERICO</u><u>TESTO</u><u>GAMING</u><i></i></div><span class="n mono">07</span><h3>Preset per ogni uso</h3><p>Generico, testo/codice o gaming. Con «testo/codice» Nitido parte già acceso per chi guarda.</p></div>
+        <div class="tile rv" style="--d:.16s"><div class="bg b8" aria-hidden="true"><svg viewBox="0 0 120 140"><defs><linearGradient id="lk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".6"/><stop offset="1" stop-color="currentColor" stop-opacity=".3"/></linearGradient></defs><path class="sh" d="M38 66V46a22 22 0 0 1 44 0v20"/><rect class="bd" x="22" y="62" width="76" height="58" rx="15"/><path class="hl" d="M32 76q0-7 8-7h14" /><circle class="kh" cx="60" cy="88" r="7.5"/><path class="kh" d="M56.500 92h7l1.500 15h-10z"/></svg></div><span class="n mono">08</span><h3>Stanze con passcode</h3><p>Stanze aperte o protette da passcode, visibili nella pagina del server oppure private, condivise solo con il link.</p></div>
       </div>
     </div>
   </section>
@@ -217,8 +298,7 @@
 
 <footer>
   <div class="wrap">
-    <span>{{NAME}} · software libero con licenza MIT</span>
-    <span><a href="https://github.com/InfinitySoftware-House/lynx">Codice e guida all'installazione</a></span>
+    <span>{{NAME}} · completamente open source, licenza MIT</span>
   </div>
 </footer>
 <script>
