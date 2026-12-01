@@ -30,6 +30,9 @@
   .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
 
   #top { grid-area:top; display:grid; grid-template-columns:1fr minmax(0, 400px) 1fr; align-items:center; gap:16px; padding:0 16px; background:var(--deep); border-bottom:1px solid var(--line); }
+  #langsw { justify-self:end; display:flex; gap:2px; padding:2px; border:1px solid var(--line); border-radius:8px; }
+  #langsw button { min-width:0; height:24px; padding:0 8px; border:0; border-radius:6px; background:transparent; font-size:12px; font-weight:600; color:var(--muted, inherit); }
+  #langsw button[aria-current] { background:var(--line); color:inherit; }
   #brand { justify-self:start; display:flex; align-items:center; gap:8px; padding:0 8px; background:transparent; border-color:transparent; font-size:18px; font-weight:600; }
   #brand .i { width:24px; height:24px; color:var(--accent); --eye:var(--deep); }
   #go { display:flex; gap:4px; }
@@ -162,7 +165,7 @@
     body { grid-template-columns:minmax(0, 1fr); grid-template-areas:"top" "main"; }
     #side { display:none; }
     #controls #sharp { display:none; }
-    #top { grid-template-columns:auto minmax(0, 1fr); gap:8px; padding:0 8px; }
+    #top { grid-template-columns:auto minmax(0, 1fr) auto; gap:8px; padding:0 8px; }
     #home { padding:20px 16px; }
     #home h1 { margin-bottom:16px; font-size:22px; line-height:28px; }
     #list { gap:12px; }
@@ -205,6 +208,7 @@
     <input id="room" required pattern="[A-Za-z0-9_\-]{1,64}" title="Lettere, numeri, - e _ (massimo 64)" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Vai a una stanza" aria-label="Nome della stanza">
     <button aria-label="Vai alla stanza" title="Vai alla stanza"><svg class="i" aria-hidden="true"><use href="#i-arrow"/></svg></button>
   </form>
+  <div id="langsw" role="group" aria-label="Lingua / Language"><button type="button" data-l="it" lang="it">IT</button><button type="button" data-l="en" lang="en">EN</button></div>
 </header>
 
 <nav id="side" aria-labelledby="side-title">
@@ -254,7 +258,7 @@
         <input id="vol" type="range" min="0" max="1" step="0.05" aria-label="Volume">
         <button id="mixbtn" type="button" aria-label="Mixer audio" title="Mixer audio: volume di microfono e audio di sistema (X)" aria-pressed="false" aria-controls="mixer" hidden><svg class="i" aria-hidden="true"><use href="#i-mixer"/></svg></button>
         <span class="grow"></span>
-        <input id="sharp" type="range" min="0" max="1" step="0.05" aria-label="Nitidezza" title="Quanto rendere nitida l'immagine" hidden>
+        <input id="sharp" type="range" min="0" max="1" step="0.05" aria-label="Nitidezza" title=t('sharpTitle') hidden>
         <button id="fsrbtn" type="button" aria-label="Nitido" title="Nitido: quando il video è mostrato più grande di come arriva, lo ingrandisce con bordi e testi più definiti. Usa la scheda grafica di questo dispositivo (più batteria), non la rete. Tasto U" aria-pressed="false">Nitido</button>
         <select id="layer" aria-label="Qualità" title="Qualità"><option value="">Auto</option></select>
         <button id="annbtn" type="button" aria-label="Disegna sul video" title="Disegna sul video: lo vedono tutti per pochi secondi (D)" aria-pressed="false" hidden><svg class="i" aria-hidden="true"><use href="#i-pen"/></svg></button>
@@ -276,6 +280,81 @@
 </main>
 <script>
 const $ = s => document.querySelector(s);
+
+// ---------------------------------------------------------------- language (it | en)
+// ?lang= is an explicit choice and is remembered (the presentation page shares it); otherwise the
+// saved choice, then the browser's language. The page is written in Italian: English replaces it.
+const LANG = (() => {
+  const q = new URLSearchParams(location.search).get('lang');
+  if (q === 'it' || q === 'en') { try { localStorage.setItem('lang', q); } catch {} return q; }
+  let v = null; try { v = localStorage.getItem('lang'); } catch {}
+  return v === 'it' || v === 'en' ? v : (navigator.language || 'it').toLowerCase().startsWith('it') ? 'it' : 'en';
+})();
+document.documentElement.lang = LANG;
+const TX = {
+  it: {
+    viewers: n => `${n} spettator${n === 1 ? 'e' : 'i'}`, needBrowser: 'Serve un browser con WebTransport e WebCodecs (Chrome o Edge aggiornati)',
+    withPass: 'Con passcode', live: 'In diretta', waiting: 'In attesa', connecting: 'Connessione…', retrying: 'Disconnesso, riprovo…',
+    passShort: 'con passcode', passLabel: 'con passcode', wrongPass: 'Passcode errato.', firstFrame: 'In attesa del primo fotogramma…',
+    waitStreamer: 'In attesa dello streamer…', fsr: 'Nitido', fsrNA: 'Nitido non disponibile', fsrIdle: 'Nitido fermo: video non ingrandito',
+    fsrNoBrowser: 'Nitido non disponibile in questo browser', sharpTitle: "Quanto rendere nitida l'immagine", mute: 'Disattiva audio', unmute: 'Riattiva audio',
+    skips: 'salti', noData: 'Nessun dato', exitFs: 'Esci da schermo intero', fullscreen: 'Schermo intero', copied: 'Copiato',
+    copyBar: 'Copia dalla barra indirizzi', copyLink: 'Copia link', color: 'Colore',
+  },
+  en: {
+    viewers: n => `${n} viewer${n === 1 ? '' : 's'}`, needBrowser: 'A browser with WebTransport and WebCodecs is required (up-to-date Chrome or Edge)',
+    withPass: 'Passcode-protected', live: 'Live', waiting: 'Waiting', connecting: 'Connecting…', retrying: 'Disconnected, retrying…',
+    passShort: 'passcode', passLabel: 'passcode-protected', wrongPass: 'Wrong passcode.', firstFrame: 'Waiting for the first frame…',
+    waitStreamer: 'Waiting for the streamer…', fsr: 'Sharpen', fsrNA: 'Sharpen unavailable', fsrIdle: 'Sharpen paused: video not enlarged',
+    fsrNoBrowser: 'Sharpen is not available in this browser', sharpTitle: 'How sharp to make the picture', mute: 'Mute', unmute: 'Unmute',
+    skips: 'skips', noData: 'No data', exitFs: 'Exit full screen', fullscreen: 'Full screen', copied: 'Copied',
+    copyBar: 'Copy from the address bar', copyLink: 'Copy link', color: 'Colour',
+  },
+};
+const t = (k, ...a) => { const v = TX[LANG][k]; return typeof v === 'function' ? v(...a) : v; };
+
+/** English text for what is written in the HTML: [selector, { text, title, aria, ph }]. */
+function translatePage() {
+  document.title = 'Lynx';
+  const set = (sel, o) => {
+    const e = $(sel); if (!e) return;
+    if (o.text !== undefined) e.textContent = o.text;
+    if (o.title !== undefined) e.title = o.title;
+    if (o.aria !== undefined) e.setAttribute('aria-label', o.aria);
+    if (o.ph !== undefined) e.placeholder = o.ph;
+    if (o.last !== undefined) e.lastChild.nodeValue = o.last;
+  };
+  set('#brand', { aria: 'Lynx, all streams' });
+  set('#room', { title: 'Letters, numbers, - and _ (maximum 64)', ph: 'Go to a room', aria: 'Room name' });
+  set('#go button', { aria: 'Go to the room', title: 'Go to the room' });
+  set('#side-title', { text: 'Live' }); set('#live-empty', { text: 'Nobody right now' });
+  set('#home-title', { text: 'Live now' });
+  set('#empty strong', { text: 'No public room is live' }); set('#empty', { last: 'If you have a room name, type it above' });
+  set('#lockform label', { text: 'This room needs a passcode' }); set('#pass', { ph: 'Passcode' }); set('#lockform .primary', { text: 'Watch' });
+  set('#unmute', { last: 'Click to turn the sound on' });
+  set('#annbar', { aria: 'Drawing' }); set('#pen', { aria: 'Pen', title: 'Pen' }); set('#marker', { aria: 'Highlighter', title: 'Highlighter' });
+  set('#mixer', { aria: 'Audio mixer' }); set('label[for=mixmic]', { text: 'Microphone' });
+  set('#mixsys', { aria: 'System audio volume' }); set('#mixmic', { aria: 'Microphone volume' });
+  set('#mixbtn', { aria: 'Audio mixer', title: 'Audio mixer: microphone and system audio volume (X)' });
+  set('#sharp', { aria: 'Sharpness', title: t('sharpTitle') });
+  set('#fsrbtn', { aria: 'Sharpen', text: 'Sharpen', title: "Sharpen: when the video is shown larger than it arrives, it upscales it with sharper edges and text. Uses this device's graphics card (more battery), not the network. Key U" });
+  set('#layer', { aria: 'Quality', title: 'Quality' });
+  set('#annbtn', { aria: 'Draw on the video', title: 'Draw on the video: everyone sees it for a few seconds (D)' });
+  set('#statsbtn', { aria: 'Statistics', title: 'Statistics (I)' });
+  set('#pipbtn', { aria: 'Floating window', title: 'Floating window (P)' });
+  set('#theaterbtn', { aria: 'Theater mode', title: 'Theater mode (T)' });
+  set('#fs', { aria: t('fullscreen'), title: t('fullscreen') + ' (F)' });
+  set('#copy span', { text: t('copyLink') });
+}
+if (LANG === 'en') translatePage();
+
+/** IT | EN switch in the header: reloads the page in the other language, keeping the room. */
+for (const b of document.querySelectorAll('#langsw button')) {
+  if (b.dataset.l === LANG) b.setAttribute('aria-current', 'true');
+  b.onclick = () => {
+    const u = new URL(location.href); u.searchParams.set('lang', b.dataset.l); location.href = u;
+  };
+}
 const enc = new TextEncoder(), utf8 = new TextDecoder();
 const supported = 'WebTransport' in window && 'VideoDecoder' in window;
 
@@ -323,7 +402,7 @@ setInterval(pump, 200); // the draw loop, which also pumps, stops in background 
 
 // ---------------------------------------------------------------- pages
 
-const viewers = n => `${n} spettator${n === 1 ? 'e' : 'i'}`;
+const viewers = n => t('viewers', n);
 
 function roomFromUrl() {
   const name = new URLSearchParams(location.search).get('room') || '';
@@ -372,7 +451,7 @@ $('#lockform').onsubmit = e => { e.preventDefault(); password = $('#pass').value
 function start() {
   stop();
   $('#lockform').hidden = true;
-  if (!supported) return msg('Serve un browser con WebTransport e WebCodecs (Chrome o Edge aggiornati)', false, true);
+  if (!supported) return msg(t('needBrowser'), false, true);
   // Without a user gesture (a link opened directly) it starts suspended: see `audioState`.
   actx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
   gain = actx.createGain(); gain.connect(actx.destination);
@@ -406,7 +485,7 @@ function askPass(error) {
   stop();
   $('#msg').hidden = true;
   live(false);
-  $('#state').textContent = 'Con passcode';
+  $('#state').textContent = t('withPass');
   $('#lockform').hidden = false;
   $('#err').textContent = error || '';
   $('#pass').focus(); $('#pass').select();
@@ -414,7 +493,7 @@ function askPass(error) {
 
 function live(on) {
   $('#channel').classList.toggle('live', on);
-  $('#state').textContent = on ? 'In diretta' : 'In attesa';
+  $('#state').textContent = on ? t('live') : t('waiting');
 }
 
 /** The message over the player; none means pictures are arriving. */
@@ -434,7 +513,7 @@ function openRoom(cfg, name) {
 }
 
 async function connect(id) {
-  msg('Connessione…');
+  msg(t('connecting'));
   while (id === session) {
     try {
       const cfg = await (await fetch('/config')).json();
@@ -448,7 +527,7 @@ async function connect(id) {
     } catch (e) { console.warn(e); }
     if (id !== session) return;
     flushBuffer(); resetVideo(); resetAudio(); init = null; ctlWriter = null; noteAllowed(false);
-    msg('Disconnesso, riprovo…', true, true);
+    msg(t('retrying'), true, true);
     await new Promise(r => setTimeout(r, 2000));
   }
 }
@@ -513,9 +592,9 @@ function renderRooms() {
     if (!c) cards.set(r.name, c = makeCard(r));
     place($('#list'), c.li, i);
     place($('#live'), c.side, i);
-    c.sub.textContent = r.locked ? `${viewers(r.viewers)} · con passcode` : viewers(r.viewers);
+    c.sub.textContent = r.locked ? `${viewers(r.viewers)} · ${t('passShort')}` : viewers(r.viewers);
     c.count.textContent = r.viewers;
-    const label = [r.name, r.locked && 'con passcode', viewers(r.viewers)].filter(Boolean).join(', ');
+    const label = [r.name, r.locked && t('passLabel'), viewers(r.viewers)].filter(Boolean).join(', ');
     for (const b of [c.button, c.row]) { b.title = label; b.setAttribute('aria-label', label); }
   });
   $('#empty').hidden = $('#live-empty').hidden = !!rooms.length;
@@ -638,7 +717,7 @@ async function readControl(t) {
       const len = new DataView(buf.buffer, buf.byteOffset).getUint32(0);
       if (buf.length < 4 + len) break;
       const m = JSON.parse(utf8.decode(buf.subarray(4, 4 + len)));
-      if (m && m.denied) return askPass(password ? 'Passcode errato.' : '');
+      if (m && m.denied) return askPass(password ? t('wrongPass') : '');
       if (m && m.note) onNote(m.note); else onInit(m);
       buf = buf.slice(4 + len);
     }
@@ -662,7 +741,7 @@ function onInit(i) {
   const want = layers.findIndex(l => String(l.height) === store.get('quality'));
   sel.value = want < 0 ? '' : String(want);
   sendPref();
-  msg(i ? 'In attesa del primo fotogramma…' : 'In attesa dello streamer…');
+  msg(i ? t('firstFrame') : t('waitStreamer'));
 }
 
 function sendPref() {
@@ -929,13 +1008,13 @@ function upscale(source = canvas) {
   const ready = fsrOn && fsr && !gl.isContextLost();
   const active = ready && picture && k > 1.001;
   view.hidden = !active;
-  fsrNote = !fsrOn ? '' : !ready ? 'Nitido non disponibile' : picture && !active ? 'Nitido fermo: video non ingrandito' : '';
+  fsrNote = !fsrOn ? '' : !ready ? t('fsrNA') : picture && !active ? t('fsrIdle') : '';
   // The slider does nothing while the upscaler is stopped: say why instead.
   $('#sharp').disabled = !active;
   $('#sharp').title = fsrNote || "Quanto rendere nitida l'immagine";
   if (!active) return;
   const ow = Math.round(w * k), oh = Math.round(h * k);
-  fsrNote = `Nitido ${w}×${h} → ${ow}×${oh}`;
+  fsrNote = `${t('fsr')} ${w}×${h} → ${ow}×${oh}`;
   if (view.width !== box[0] || view.height !== box[1]) { view.width = box[0]; view.height = box[1]; }
 
   // EASU: the video into a texture of the size it is shown at.
@@ -969,7 +1048,7 @@ function setFsr(on) {
     try { fsr = buildFsr(); } catch (e) { console.warn('fsr', e); }
     if (!fsr && !gl?.isContextLost()) { // the plain video stays
       $('#fsrbtn').disabled = true;
-      $('#fsrbtn').title = 'Nitido non disponibile in questo browser';
+      $('#fsrbtn').title = t('fsrNoBrowser');
     }
   }
   fsrOn = on && !!fsr;
@@ -1112,7 +1191,7 @@ let volume = Number(store.get('volume') ?? 1), muted = store.get('muted') === '1
 if (!(volume >= 0 && volume <= 1)) volume = 1;
 
 function applyVolume() {
-  const v = muted ? 0 : volume, label = v ? 'Disattiva audio' : 'Riattiva audio';
+  const v = muted ? 0 : volume, label = v ? t('mute') : t('unmute');
   if (gain) gain.gain.value = v;
   $('#vol').value = v;
   $('#mute use').setAttribute('href', v ? '#i-volume' : '#i-mute');
@@ -1158,8 +1237,8 @@ setInterval(async () => {
   const L = init && init.layers[curLayer], sel = $('#layer');
   sel.options[0].text = L && sel.value === '' ? `Auto (${qualityName(L)})` : 'Auto';
   $('#stats').textContent = L
-    ? `${L.width}×${L.height} · ${st.frames} fps\n${(st.bytes * 8 / 1e6).toFixed(1)} Mbps${rtt}${delay ? `\nbuffer ${delay} ms` : ''}\nsalti ${st.resets}${fsrNote && `\n${fsrNote}`}`
-    : 'Nessun dato';
+    ? `${L.width}×${L.height} · ${st.frames} fps\n${(st.bytes * 8 / 1e6).toFixed(1)} Mbps${rtt}${delay ? `\nbuffer ${delay} ms` : ''}\n${t('skips')} ${st.resets}${fsrNote && `\n${fsrNote}`}`
+    : t('noData');
   st.bytes = 0; st.frames = 0;
 }, 1000);
 
@@ -1177,7 +1256,7 @@ $('#theaterbtn').onclick = () => theater(!document.body.classList.contains('thea
 $('#fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('#player').requestFullscreen();
 canvas.ondblclick = () => $('#fs').click();
 document.onfullscreenchange = () => { // also fires when the user leaves with Esc
-  const on = !!document.fullscreenElement, label = on ? 'Esci da schermo intero' : 'Schermo intero';
+  const on = !!document.fullscreenElement, label = on ? t('exitFs') : t('fullscreen');
   $('#fs use').setAttribute('href', on ? '#i-shrink' : '#i-expand');
   $('#fs').title = label + ' (F)'; $('#fs').setAttribute('aria-label', label);
 };
@@ -1185,10 +1264,10 @@ document.onfullscreenchange = () => { // also fires when the user leaves with Es
 let copied;
 $('#copy').onclick = async () => {
   const label = $('#copy span');
-  try { await navigator.clipboard.writeText(location.href); label.textContent = 'Copiato'; }
-  catch { label.textContent = 'Copia dalla barra indirizzi'; }
+  try { await navigator.clipboard.writeText(location.href); label.textContent = t('copied'); }
+  catch { label.textContent = t('copyBar'); }
   clearTimeout(copied);
-  copied = setTimeout(() => { label.textContent = 'Copia link'; }, 2000);
+  copied = setTimeout(() => { label.textContent = t('copyLink'); }, 2000);
 };
 
 // The screen must not switch off while someone is only watching.
@@ -1228,7 +1307,7 @@ let noteOn = false, noteTool = 0, noteColor = 0, noteSeq = 0, mine = null, noteR
 for (const [i, color] of NOTE_COLORS.entries()) {
   const b = document.createElement('button');
   b.type = 'button'; b.className = 'sw'; b.style.setProperty('--c', color);
-  b.setAttribute('aria-label', `Colore ${i + 1}`); b.setAttribute('aria-pressed', i === 0);
+  b.setAttribute('aria-label', `${t('color')} ${i + 1}`); b.setAttribute('aria-pressed', i === 0);
   b.onclick = () => { noteColor = i; for (const [j, o] of [...$('#annbar').querySelectorAll('.sw')].entries()) o.setAttribute('aria-pressed', j === i); };
   $('#annbar').append(b);
 }
