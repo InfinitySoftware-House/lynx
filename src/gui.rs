@@ -106,6 +106,8 @@ struct Settings {
     audio_name: String,
     /// Volume of the system sound, in percent.
     audio_volume: u32,
+    /// Windows: leave Discord's sound out of the system sound (default playback device only).
+    exclude_discord: bool,
     /// Send a microphone too.
     mic: bool,
     /// Chosen microphone id, empty = the default recording device. The name is for display.
@@ -152,6 +154,7 @@ impl Default for Settings {
             audio_device: String::new(),
             audio_name: String::new(),
             audio_volume: 100,
+            exclude_discord: false,
             mic: false,
             mic_device: String::new(),
             mic_name: String::new(),
@@ -309,6 +312,8 @@ impl Settings {
             c.arg("--no-audio");
         } else if !self.audio_device.is_empty() {
             c.arg(format!("--audio-device={}", self.audio_device));
+        } else if self.exclude_discord {
+            c.arg("--exclude-discord");
         }
         if self.mic {
             if self.mic_device.is_empty() {
@@ -723,6 +728,15 @@ impl App {
             ui.checkbox(&mut s.audio, "Trasmetti l'audio di sistema");
             if s.audio {
                 audio_picker(ui, s, devices);
+                // Only the default output can be captured without one program (Windows).
+                if cfg!(windows) && s.audio_device.is_empty() {
+                    ui.checkbox(&mut s.exclude_discord, "Escludi Discord dall'audio").on_hover_text(
+                        "Discord resta udibile per te ma non finisce nello stream. Funziona anche se lo apri o lo chiudi mentre trasmetti.",
+                    );
+                    if s.exclude_discord {
+                        hint(ui, "Serve Windows 10 (versione 2004) o successivo. Esclude anche i programmi avviati da Discord.");
+                    }
+                }
                 volume_slider(ui, "Volume audio di sistema", &mut s.audio_volume);
             }
             if s.audio && s.share_device {
@@ -1637,6 +1651,10 @@ mod tests {
             let line = ["x".into(), "--token=tok".into()].into_iter().chain(c.get_args().map(|a| a.to_os_string()));
             crate::app::Args::try_parse_from::<_, std::ffi::OsString>(line).unwrap()
         };
+        let discord = parsed(Settings { exclude_discord: true, ..ready() });
+        assert!(discord.exclude_discord && !discord.no_audio);
+        let other = parsed(Settings { exclude_discord: true, audio_device: "d".into(), ..ready() });
+        assert!(!other.exclude_discord, "a chosen device is captured as it is");
         let plain = parsed(ready());
         assert!(!plain.mic && plain.mic_device.is_none(), "the microphone stays off until asked for");
         let both = parsed(Settings { mic: true, audio_volume: 40, mic_volume: 900, ..ready() });

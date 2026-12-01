@@ -675,6 +675,10 @@ mod app {
         /// default device.
         #[arg(long, conflicts_with = "no_audio")]
         pub(crate) audio_device: Option<String>,
+        /// Windows: leave the sound of Discord out of the system sound (what plays on the default
+        /// device, without Discord). Follows Discord being opened or closed while live.
+        #[arg(long, conflicts_with_all = ["no_audio", "audio_device"])]
+        pub(crate) exclude_discord: bool,
         /// Send a microphone too, as a track of its own: the default recording device.
         #[arg(long)]
         pub(crate) mic: bool,
@@ -1856,28 +1860,53 @@ mod app {
         let host = cpal::default_host();
         let mic = track == AUDIO_MIC;
         let label = track_name(track);
-        let dev = match wanted {
-            Some(w) => host.device_by_id(&w.id.parse()?).context("the chosen audio device is gone")?,
-            None if mic => host.default_input_device().context("no recording device")?,
-            None => host.default_output_device().context("no output device")?,
-        };
-        // cpal records a playback device by loopback.
-        let input = mic || wanted.is_some_and(|w| w.input);
-        // On a Mac cpal records the microphone, not the playback, of a device that has both.
-        if cfg!(target_os = "macos") && !input && dev.supports_input() {
-            bail!("this output device also records, so its sound cannot be captured: pick another output");
+        // The system sound without Discord is not a device: Windows serves it by process loopback.
+        let exclude = a.exclude_discord && !mic && wanted.is_none();
+        if exclude && !cfg!(windows) {
+            eprintln!("--exclude-discord is Windows only: the sound of Discord is sent");
         }
-        let cfg = if input { dev.default_input_config()? } else { dev.default_output_config()? };
-        let (tag, bytes) = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => (3, 4),
-            cpal::SampleFormat::I16 => (1, 2),
-            cpal::SampleFormat::I32 => (1, 4),
-            other => bail!("unsupported mix format {other:?}"),
+        let exclude = exclude && cfg!(windows);
+        // (device, whether it records) of a cpal capture.
+        let source = if exclude {
+            None
+        } else {
+            let dev = match wanted {
+                Some(w) => host.device_by_id(&w.id.parse()?).context("the chosen audio device is gone")?,
+                None if mic => host.default_input_device().context("no recording device")?,
+                None => host.default_output_device().context("no output device")?,
+            };
+            // cpal records a playback device by loopback.
+            let input = mic || wanted.is_some_and(|w| w.input);
+            // On a Mac cpal records the microphone, not the playback, of a device that has both.
+            if cfg!(target_os = "macos") && !input && dev.supports_input() {
+                bail!("this output device also records, so its sound cannot be captured: pick another output");
+            }
+            Some((dev, input))
         };
-        let (rate, ch) = (cfg.sample_rate(), cfg.channels());
-        let name = dev.description().map(|d| d.name().to_string()).unwrap_or_default();
-        let kind = if input { "recording" } else { "playback" };
-        eprintln!("{label}: {kind} device '{name}', {rate} Hz, {ch} ch");
+        let input = source.as_ref().is_some_and(|(_, input)| *input);
+        let (tag, bytes, rate, ch, cfg) = match &source {
+            Some((dev, input)) => {
+                let cfg = if *input { dev.default_input_config()? } else { dev.default_output_config()? };
+                let (tag, bytes) = match cfg.sample_format() {
+                    cpal::SampleFormat::F32 => (3, 4),
+                    cpal::SampleFormat::I16 => (1, 2),
+                    cpal::SampleFormat::I32 => (1, 4),
+                    other => bail!("unsupported mix format {other:?}"),
+                };
+                let (rate, ch) = (cfg.sample_rate(), cfg.channels());
+                let name = dev.description().map(|d| d.name().to_string()).unwrap_or_default();
+                let kind = if *input { "recording" } else { "playback" };
+                eprintln!("{label}: {kind} device '{name}', {rate} Hz, {ch} ch");
+                (tag, bytes, rate, ch, Some(cfg))
+            }
+            #[cfg(windows)]
+            None => {
+                use lynx::exclude::{FORMAT_BYTES, FORMAT_CHANNELS, FORMAT_RATE};
+                (3, FORMAT_BYTES, FORMAT_RATE, FORMAT_CHANNELS, None)
+            }
+            #[cfg(not(windows))]
+            None => unreachable!("only Windows excludes"),
+        };
         // Playing back what a playback device plays would feed it to itself. Never the microphone.
         let hear = a.hear && input && !mic;
         if a.hear && !input {
@@ -1909,43 +1938,61 @@ mod app {
         });
         // cpal streams are !Send: keep it alive on its own thread.
         let (ok_tx, ok_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let queue = Arc::new(std::sync::Mutex::new(VecDeque::new()));
-            let block = usize::from(ch) * bytes as usize;
-            let cap = rate as usize / 10 * block; // 100 ms
-            // Same format as the capture: Windows converts it for the playback device.
-            let _speaker = hear.then(|| listen(&cfg, queue.clone())).and_then(|s| {
-                s.map_err(|e| eprintln!("direct listening unavailable: {e:#}")).ok()
-            });
-            let stream = dev.build_input_stream_raw(
-                cfg.config(),
-                cfg.sample_format(),
-                move |data: &cpal::Data, _: &_| {
-                    // Already little endian, in the format ffmpeg was told.
-                    let mut sent = data.bytes().to_vec();
+        match source {
+            None => {
+                // Everything but Discord: raw WASAPI, which cpal cannot do. Its own thread inside.
+                #[cfg(windows)]
+                let started = lynx::exclude::Capture::start(move |data| {
+                    let mut sent = data.to_vec();
                     apply_volume(&mut sent, tag, bytes, volumes[usize::from(track)].load(Ordering::Relaxed));
-                    let _ = pcm_tx.try_send(sent);
-                    // Direct listening keeps the captured level: the volume is the viewers'.
-                    if hear {
-                        hear_push(&mut queue.lock().unwrap(), data.bytes(), cap, block);
-                    }
-                },
-                move |e| eprintln!("{label} capture error: {e}"),
-                None,
-            );
-            match stream.and_then(|s| s.play().map(|_| s).map_err(Into::into)) {
-                Ok(s) => {
-                    let _ = ok_tx.send(Ok(()));
-                    loop {
-                        std::thread::park();
-                        let _ = &s;
-                    }
-                }
-                Err(e) => {
-                    let _ = ok_tx.send(Err(anyhow::anyhow!("audio capture: {e}")));
-                }
+                    // Disconnected: ffmpeg is gone, the stream is over.
+                    !matches!(pcm_tx.try_send(sent), Err(std::sync::mpsc::TrySendError::Disconnected(_)))
+                });
+                #[cfg(windows)]
+                started?;
+                let _ = ok_tx.send(Ok(()));
             }
-        });
+            Some((dev, _)) => {
+                let cfg = cfg.expect("cpal capture has its config");
+                std::thread::spawn(move || {
+                    let queue = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+                    let block = usize::from(ch) * bytes as usize;
+                    let cap = rate as usize / 10 * block; // 100 ms
+                    // Same format as the capture: Windows converts it for the playback device.
+                    let _speaker = hear.then(|| listen(&cfg, queue.clone())).and_then(|s| {
+                        s.map_err(|e| eprintln!("direct listening unavailable: {e:#}")).ok()
+                    });
+                    let stream = dev.build_input_stream_raw(
+                        cfg.config(),
+                        cfg.sample_format(),
+                        move |data: &cpal::Data, _: &_| {
+                            // Already little endian, in the format ffmpeg was told.
+                            let mut sent = data.bytes().to_vec();
+                            apply_volume(&mut sent, tag, bytes, volumes[usize::from(track)].load(Ordering::Relaxed));
+                            let _ = pcm_tx.try_send(sent);
+                            // Direct listening keeps the captured level: the volume is the viewers'.
+                            if hear {
+                                hear_push(&mut queue.lock().unwrap(), data.bytes(), cap, block);
+                            }
+                        },
+                        move |e| eprintln!("{label} capture error: {e}"),
+                        None,
+                    );
+                    match stream.and_then(|s| s.play().map(|_| s).map_err(Into::into)) {
+                        Ok(s) => {
+                            let _ = ok_tx.send(Ok(()));
+                            loop {
+                                std::thread::park();
+                                let _ = &s;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = ok_tx.send(Err(anyhow::anyhow!("audio capture: {e}")));
+                        }
+                    }
+                });
+            }
+        }
         ok_rx.recv()??;
 
         std::thread::spawn(move || {
