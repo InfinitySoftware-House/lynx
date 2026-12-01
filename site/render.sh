@@ -7,5 +7,4 @@ name=${2:-Lynx}
 studio=${3:-$name Studio}
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
-cp -R "$here/img" "$out/"
 sed -e "s/{{STUDIO}}/$studio/g" -e "s/{{NAME}}/$name/g" "$here/index.html" > "$out/index.html"
