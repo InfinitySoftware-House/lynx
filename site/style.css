@@ -32,13 +32,20 @@
   .mono { font-family:var(--mono); font-size:12.5px; letter-spacing:.08em; text-transform:uppercase; }
 
   .hero { min-height:100vh; min-height:100svh; display:flex; flex-direction:column; justify-content:center; padding:110px 0 90px; position:relative; }
+  /* Hero palette: cool and friendly (periwinkle, lilac, mint) instead of black and amber. */
+  .hero { --amber:#b6c2ff; --h1:#eaf0ff; --h2:#f6ecff; --h3:#e3f8f1; --hlfg:#14120f; isolation:isolate; }
+  :root[data-theme="dark"] .hero { --amber:#5b5bf0; --h1:#12152e; --h2:#1d1540; --h3:#0f2230; --hlfg:#fff; }
+  @media (prefers-color-scheme:dark) { :root:not([data-theme="light"]) .hero { --amber:#5b5bf0; --h1:#12152e; --h2:#1d1540; --h3:#0f2230; --hlfg:#fff; } }
+  .hero::before { content:""; position:absolute; z-index:-1; top:0; bottom:0; left:50%; width:100vw; transform:translateX(-50%);
+    background:radial-gradient(60% 50% at 12% 18%, var(--h2), transparent 70%), radial-gradient(55% 55% at 88% 30%, var(--h3), transparent 70%), linear-gradient(180deg, var(--h1), var(--paper) 96%); }
+  .hero h1 .hl { color:var(--hlfg); }
   .cue { position:absolute; left:50%; bottom:28px; display:grid; justify-items:center; gap:8px; transform:translateX(-50%); color:var(--dim); text-decoration:none; }
   .cue i { width:1.5px; height:44px; background:linear-gradient(var(--ink), transparent); transform-origin:top; animation:cue 2s var(--ease) infinite; }
   @keyframes cue { 0% { transform:scaleY(0); } 60% { transform:scaleY(1); opacity:1; } 100% { transform:scaleY(1); opacity:0; } }
   .hero .top { display:grid; grid-template-columns:1.55fr 1fr; gap:48px; align-items:end; }
   .hero h1 { margin:18px 0 0; font-size:clamp(42px, 7vw, 92px); line-height:.95; letter-spacing:-.05em; font-weight:800; }
   .hero h1 .hl { position:relative; display:inline-block; z-index:0; }
-  .hero h1 .hl { color:#14120f; padding:0 .12em; margin:0 -.04em; animation:ink .8s .6s var(--ease) backwards; }
+  .hero h1 .hl { padding:0 .12em; margin:0 -.04em; animation:ink .8s .6s var(--ease) backwards; }
   @keyframes ink { from { color:var(--ink); } }
   .hero h1 .hl::after { content:""; position:absolute; inset:.1em 0 .0em 0; z-index:-1; background:var(--amber); border-radius:.12em; transform-origin:left; transform:rotate(-1.2deg) scaleX(0); animation:draw .8s .6s var(--ease) forwards; }
   @keyframes draw { to { transform:rotate(-1.2deg) scaleX(1); } }
