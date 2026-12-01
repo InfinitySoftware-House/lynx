@@ -14,7 +14,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicU16, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -23,7 +23,7 @@ use anyhow::{Context, Result, bail};
 use axum::{Json, Router, response::Html, routing::get};
 use bytes::Bytes;
 use clap::Parser;
-use lynx::{HEADER_LEN, Header, KIND_AUDIO, KIND_VIDEO, MAX_FRAME, PubHello, StreamInit, Upload, frame_json};
+use lynx::{HEADER_LEN, Header, KIND_AUDIO, KIND_VIDEO, MAX_FRAME, Note, PubHello, StreamInit, Upload, frame_json};
 use tokio::{
     sync::{broadcast, watch},
     task::JoinHandle,
@@ -103,6 +103,36 @@ struct Room {
     paused: AtomicU16,
     /// Per layer: how many viewers receive it or wait for it.
     want: watch::Sender<[u32; MAX_LAYERS]>,
+    /// Strokes viewers draw, passed on to the other viewers (never to the video).
+    notes: broadcast::Sender<(u64, Note)>,
+    /// Hands out the ids that tell a viewer's own strokes from the others'.
+    viewers: AtomicU64,
+}
+
+/// Strokes a viewer may send: a burst, then a steady rate. The rest is dropped.
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+}
+
+impl Bucket {
+    const BURST: f64 = 40.0;
+    const PER_SEC: f64 = 40.0;
+
+    fn new() -> Self {
+        Bucket { tokens: Self::BURST, at: Instant::now() }
+    }
+
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        self.tokens = (self.tokens + (now - self.at).as_secs_f64() * Self::PER_SEC).min(Self::BURST);
+        self.at = now;
+        let ok = self.tokens >= 1.0;
+        if ok {
+            self.tokens -= 1.0;
+        }
+        ok
+    }
 }
 
 impl Room {
@@ -179,6 +209,8 @@ impl State {
                     gop: Mutex::default(),
                     paused: AtomicU16::new(0),
                     want: watch::channel([0; MAX_LAYERS]).0,
+                    notes: broadcast::channel(256).0,
+                    viewers: AtomicU64::new(0),
                 })
             })
             .clone()
@@ -470,6 +502,9 @@ struct ViewerHello {
     /// to wake a bigger one.
     #[serde(default)]
     layer: Option<u8>,
+    /// The page can draw and show annotations; an older one gets none.
+    #[serde(default)]
+    notes: bool,
 }
 
 /// Tells the viewer its passcode is not accepted, then hangs up.
@@ -486,7 +521,7 @@ async fn viewer(conn: Connection, room: Arc<Room>) -> Result<()> {
     // Subscribed before authentication so `gc` counts this viewer.
     let mut rx = room.tx.subscribe();
     let (mut ctl_send, mut ctl_recv) = conn.open_bi().await?.await?;
-    let ViewerHello { password, layer } =
+    let ViewerHello { password, layer, notes } =
         tokio::time::timeout(Duration::from_secs(10), read_json(&mut ctl_recv)).await??;
     if !password.is_empty() {
         // shortcut: a flood of wrong guesses also delays honest joins to this room; rate limit
@@ -507,9 +542,25 @@ async fn viewer(conn: Connection, room: Arc<Room>) -> Result<()> {
     let mut access_rx = room.access.subscribe();
     let mut init_rx = room.init.subscribe();
     let (pref_tx, mut pref_rx) = watch::channel::<Option<u8>>(None);
+    let id = room.viewers.fetch_add(1, Ordering::Relaxed);
+    let mut note_rx = room.notes.subscribe();
+    let from = room.clone();
     tokio::spawn(async move {
-        while let Ok(p) = read_json::<Pref>(&mut ctl_recv).await {
-            pref_tx.send_replace(p.layer);
+        let mut bucket = Bucket::new();
+        while let Ok(m) = read_json::<serde_json::Value>(&mut ctl_recv).await {
+            if let Some(n) = m.get("note") {
+                let allowed = from.init.borrow().as_ref().is_some_and(|i| i.annotations);
+                if let Ok(n) = serde_json::from_value::<Note>(n.clone())
+                    && notes
+                    && allowed
+                    && n.valid()
+                    && bucket.take()
+                {
+                    let _ = from.notes.send((id, n));
+                }
+            } else if let Ok(p) = serde_json::from_value::<Pref>(m) {
+                pref_tx.send_replace(p.layer);
+            }
         }
     });
 
@@ -538,6 +589,14 @@ async fn viewer(conn: Connection, room: Arc<Room>) -> Result<()> {
                 fwd.apply_manual();
                 fwd.jump();
             }
+            n = note_rx.recv() => match n {
+                // Only while the streamer allows it: switched off, strokes still in flight are dropped.
+                Ok((by, n)) if notes && by != id && room.init.borrow().as_ref().is_some_and(|i| i.annotations) => {
+                    let msg = serde_json::json!({ "note": { "by": by, "s": n.s, "t": n.t, "c": n.c, "p": n.p } });
+                    ctl_send.write_all(&frame_json(&msg)).await?;
+                }
+                _ => {}
+            },
             p = rx.recv() => match p {
                 Ok(p) => fwd.on_packet(p),
                 Err(broadcast::error::RecvError::Lagged(_)) => fwd.congestion(),
@@ -818,7 +877,13 @@ mod tests {
         let conn = dial(port, hash, "pub/r?token=t").await;
         let (mut ctl, from_relay) = conn.open_bi().await.unwrap().await.unwrap();
         let layer = |height| LayerInfo { codec: "avc1.640028".into(), width: height * 16 / 9, height, fps: 60, kbps: height };
-        let init = StreamInit { layers: heights.iter().map(|h| layer(*h)).collect(), audio: false, buffer_ms: 0, sharp: false };
+        let init = StreamInit {
+            layers: heights.iter().map(|h| layer(*h)).collect(),
+            audio: false,
+            buffer_ms: 0,
+            sharp: false,
+            annotations: true,
+        };
         let hello = PubHello { password: None, listed: false, pausable, init };
         ctl.write_all(&frame_json(&hello)).await.unwrap();
         let room = st.room("r");
@@ -936,6 +1001,55 @@ mod tests {
         assert_eq!(st.room("r").want.borrow()[..3], [0, 0, 1]);
     }
 
+    /// Waits for the next control message on a viewer's stream and returns its `note`.
+    async fn note_from(recv: &mut RecvStream) -> Option<serde_json::Value> {
+        let m: serde_json::Value = tokio::time::timeout(Duration::from_millis(700), read_json(recv)).await.ok()?.ok()?;
+        m.get("note").cloned()
+    }
+
+    #[tokio::test]
+    async fn strokes_reach_the_other_viewers_only_while_allowed() {
+        let (st, port, hash) = relay();
+        let (_cam, _ctl, _from_relay) = publish(&st, port, &hash, &[480], false).await;
+        let hello = serde_json::json!({ "password": "", "notes": true });
+        let (_a, mut a_send, mut a_recv) = join(port, &hash, hello.clone()).await;
+        let (_b, _b_send, mut b_recv) = join(port, &hash, hello).await;
+        let (_old, _old_send, mut old_recv) = watch(port, &hash).await; // does not ask for notes
+
+        let stroke = serde_json::json!({ "note": { "s": 7, "t": 1, "c": 2, "p": [0.1, 0.2, 0.3, 0.4] } });
+        a_send.write_all(&frame_json(&stroke)).await.unwrap();
+        let got = note_from(&mut b_recv).await.expect("the other viewer sees it");
+        assert_eq!((got["s"].clone(), got["t"].clone(), got["c"].clone()), (7.into(), 1.into(), 2.into()));
+        assert_eq!(got["p"].as_array().unwrap().len(), 4);
+        assert!(note_from(&mut a_recv).await.is_none(), "not echoed to its author");
+        assert!(note_from(&mut old_recv).await.is_none(), "a page that cannot show it gets nothing");
+
+        // Out of range or unknown tool: dropped.
+        for bad in [
+            serde_json::json!({ "note": { "s": 8, "t": 0, "c": 0, "p": [2.0, 0.2] } }),
+            serde_json::json!({ "note": { "s": 8, "t": 9, "c": 0, "p": [0.2, 0.2] } }),
+        ] {
+            a_send.write_all(&frame_json(&bad)).await.unwrap();
+        }
+        assert!(note_from(&mut b_recv).await.is_none());
+
+        // The streamer switches them off: the stream is announced again, and strokes stop.
+        let mut init = st.room("r").init.borrow().clone().unwrap();
+        init.annotations = false;
+        st.room("r").init.send_replace(Some(init));
+        let m: StreamInit = read_json(&mut b_recv).await.unwrap();
+        assert!(!m.annotations);
+        a_send.write_all(&frame_json(&stroke)).await.unwrap();
+        assert!(note_from(&mut b_recv).await.is_none());
+    }
+
+    #[test]
+    fn a_viewer_cannot_flood_with_strokes() {
+        let mut b = Bucket::new();
+        let sent = (0..1000).filter(|_| b.take()).count();
+        assert!((40..=50).contains(&sent), "{sent}");
+    }
+
     #[test]
     fn passcode_gate() {
         assert!(Access::default().allows("") && Access::default().allows("anything"));
@@ -951,7 +1065,7 @@ mod tests {
             let r = st.room(name);
             let password = (name == "a").then(|| "x".to_string());
             r.access.send_replace(Access { password, listed });
-            r.init.send_replace(live.then(|| StreamInit { layers: vec![], audio: false, buffer_ms: 0, sharp: false }));
+            r.init.send_replace(live.then(|| StreamInit { layers: vec![], audio: false, buffer_ms: 0, sharp: false, annotations: false }));
         }
         let got: Vec<_> = st.listing().iter().map(|v| (v["name"].clone(), v["locked"].clone())).collect();
         assert_eq!(got, [("a".into(), true.into()), ("b".into(), false.into())]);

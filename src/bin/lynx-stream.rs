@@ -617,6 +617,10 @@ mod app {
         /// Show this room in the list on the viewer page.
         #[arg(long)]
         listed: bool,
+        /// Do not let viewers draw on the picture (their strokes are seen by the other viewers
+        /// for a few seconds, never in the video).
+        #[arg(long)]
+        pub(crate) no_annotations: bool,
         /// Screen to share (0 = primary). Without it you are asked when there are several.
         #[arg(long)]
         monitor: Option<usize>,
@@ -901,6 +905,7 @@ mod app {
             audio: !a.no_audio || a.mic || a.mic_device.is_some(),
             buffer_ms: a.buffer_ms,
             sharp: a.profile().sharp(),
+            annotations: !a.no_annotations,
         };
         eprintln!("viewer buffer: {} ms", init.buffer_ms);
         for l in &init.layers {

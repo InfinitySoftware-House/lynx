@@ -9,7 +9,9 @@
 //!   `layer` is the track (`AUDIO_SYSTEM`, `AUDIO_MIC`), each with its own `seq`: the viewer
 //!   mixes the tracks it receives.
 //! - Control: bidi stream with `[u32 BE len][json]` messages. The relay may answer a streamer
-//!   with [`Upload`] messages.
+//!   with [`Upload`] messages. A viewer that sent `"notes": true` in its hello may send
+//!   `{"note": Note}` and receives `{"note": {"by": id, ..Note}}` from the others, only while the
+//!   streamer allows it (`StreamInit::annotations`). Notes never travel inside the video.
 
 pub mod exclude;
 
@@ -76,6 +78,9 @@ pub struct StreamInit {
     /// they chose otherwise.
     #[serde(default)]
     pub sharp: bool,
+    /// Viewers may draw on the picture; the relay passes their strokes on to the others.
+    #[serde(default)]
+    pub annotations: bool,
 }
 
 /// What the stream is for. Picks the defaults that trade fluidity against sharpness; every one
@@ -142,6 +147,37 @@ impl Profile {
 
     pub fn sharp(self) -> bool {
         self == Profile::Text
+    }
+}
+
+/// Most points in one [`Note`]: a longer stroke is sent as several.
+pub const MAX_NOTE_POINTS: usize = 32;
+/// Colors a viewer can pick for a stroke: the viewer page owns the palette, this is its size.
+pub const NOTE_COLORS: u8 = 6;
+
+/// A piece of a stroke a viewer draws over the video, coordinates in 0..=1 of the picture.
+/// Chunks of one stroke share `s` (per viewer); the viewer page fades them out after a few seconds.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct Note {
+    /// Stroke id, chosen by the viewer.
+    pub s: u32,
+    /// Tool: 0 = pen, 1 = highlighter.
+    pub t: u8,
+    /// Color, an index into the palette.
+    pub c: u8,
+    /// Points: `x0, y0, x1, y1, ...`.
+    pub p: Vec<f32>,
+}
+
+impl Note {
+    /// Whether the relay may pass it on: nothing a viewer sends is trusted past this.
+    pub fn valid(&self) -> bool {
+        self.t < 2
+            && self.c < NOTE_COLORS
+            && !self.p.is_empty()
+            && self.p.len() % 2 == 0
+            && self.p.len() <= 2 * MAX_NOTE_POINTS
+            && self.p.iter().all(|v| (0.0..=1.0).contains(v))
     }
 }
 
@@ -215,6 +251,25 @@ mod tests {
     fn sharp_hint_defaults_to_off() {
         let old: StreamInit = serde_json::from_str(r#"{"layers":[],"audio":true}"#).unwrap();
         assert!(!old.sharp);
+    }
+
+    #[test]
+    fn annotations_default_to_off_and_bad_notes_are_refused() {
+        let old: StreamInit = serde_json::from_str(r#"{"layers":[],"audio":true}"#).unwrap();
+        assert!(!old.annotations);
+        let ok = Note { s: 1, t: 0, c: 0, p: vec![0.0, 0.5, 1.0, 1.0] };
+        assert!(ok.valid());
+        for bad in [
+            Note { t: 2, ..ok.clone() },
+            Note { c: NOTE_COLORS, ..ok.clone() },
+            Note { p: vec![], ..ok.clone() },
+            Note { p: vec![0.1], ..ok.clone() },
+            Note { p: vec![1.5, 0.0], ..ok.clone() },
+            Note { p: vec![f32::NAN, 0.0], ..ok.clone() },
+            Note { p: vec![0.5; 2 * MAX_NOTE_POINTS + 2], ..ok.clone() },
+        ] {
+            assert!(!bad.valid(), "{bad:?}");
+        }
     }
 
     #[test]
