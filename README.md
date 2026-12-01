@@ -17,7 +17,7 @@ server.
 ```
 
 The streaming app, **Lynx Studio**, is in Italian (default) or English: choose at the top right of its
-window. The viewer page is currently in Italian.
+window.
 
 ## Why it copes with bad networks
 
