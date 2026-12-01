@@ -1105,34 +1105,28 @@ impl App {
         }
     }
 
-    /// The streamer's messages, hidden until asked for with their icon.
+    /// The streamer's messages, above the buttons, while asked for with their icon.
     fn messages(&mut self, ui: &mut egui::Ui) {
         let log = self.log.lock().unwrap();
-        if log.is_empty() {
+        if !self.show_log || log.is_empty() {
             return;
         }
-        if self.show_log {
-            egui::Frame::new().fill(SURFACE).corner_radius(10).inner_margin(10).show(ui, |ui| {
-                let scroll = egui::ScrollArea::vertical().max_height(160.0).auto_shrink([false, true]);
-                scroll.stick_to_bottom(true).show(ui, |ui| {
-                    for line in log.iter() {
-                        ui.label(RichText::new(line).monospace().color(DIM));
-                    }
-                });
+        egui::Frame::new().fill(SURFACE).corner_radius(10).inner_margin(10).show(ui, |ui| {
+            let scroll = egui::ScrollArea::vertical().max_height(160.0).auto_shrink([false, true]);
+            scroll.stick_to_bottom(true).show(ui, |ui| {
+                for line in log.iter() {
+                    ui.label(RichText::new(line).monospace().color(DIM));
+                }
             });
-        }
+        });
+    }
+
+    /// The button that shows and hides the messages; its icon turns red after a failure.
+    fn messages_button(&mut self, ui: &mut egui::Ui) {
         let name = if self.show_log { "Nascondi messaggi" } else { "Mostra messaggi" };
-        let color = if self.alert { ERROR } else { DIM };
-        let button = ui.add_sized([38.0, 34.0], egui::Button::new("").selected(self.show_log).corner_radius(10));
-        // A speech bubble, drawn: an emoji would not take the colour.
-        let (bubble, line) = (Rect::from_center_size(button.rect.center() - vec2(0.0, 2.0), vec2(18.0, 13.0)), Stroke::new(1.5, color));
-        let p = ui.painter();
-        p.rect_stroke(bubble, 4, line, StrokeKind::Middle);
-        let left = bubble.min.x + 4.0;
-        p.line(vec![pos2(left, bubble.max.y), pos2(left, bubble.max.y + 4.0), pos2(left + 5.0, bubble.max.y)], line);
-        for dy in [-2.5, 2.5] {
-            p.hline(left..=bubble.max.x - 4.0, bubble.center().y + dy, line);
-        }
+        let button = ui.add_sized([56.0, 56.0], egui::Button::new("").selected(self.show_log).corner_radius(12));
+        let color = if self.alert { ERROR } else if self.show_log { TEXT } else { DIM };
+        message_icon(ui.painter(), button.rect.center(), color);
         button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
         if button.on_hover_text(name).clicked() {
             self.show_log = !self.show_log;
@@ -1140,37 +1134,65 @@ impl App {
         }
     }
 
-    /// The streamer's messages, what prevents starting, and last the button to go live or stop.
+    /// The streamer's messages, what prevents starting, and last the buttons: messages, then go
+    /// live or stop.
     fn footer(&mut self, ui: &mut egui::Ui) {
         self.messages(ui);
-        let size = vec2(ui.available_width(), 56.0);
-        if let Some(c) = &mut self.child {
-            let stop = egui::Button::new(RichText::new("Termina la diretta").font(semibold(14.0)).color(ERROR));
-            if ui.add_sized(size, stop.corner_radius(12)).clicked() {
-                drop(c.stdin.take());
+        let problem = if self.child.is_none() { self.s.problem() } else { None };
+        if let Some((section, what)) = problem {
+            let text = RichText::new(what).small().color(DIM);
+            let link = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+            if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.section = section;
             }
-        } else {
-            let problem = self.s.problem();
-            if let Some((section, what)) = problem {
-                let text = RichText::new(what).small().color(DIM);
-                let link = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
-                if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.section = section;
+        }
+        ui.horizontal(|ui| {
+            self.messages_button(ui);
+            let size = vec2(ui.available_width(), 56.0);
+            if let Some(c) = &mut self.child {
+                let stop = egui::Button::new(RichText::new("Termina la diretta").font(semibold(14.0)).color(ERROR));
+                if ui.add_sized(size, stop.corner_radius(12)).clicked() {
+                    drop(c.stdin.take());
+                }
+            } else {
+                let start = egui::Button::new(RichText::new("Vai in diretta").font(semibold(14.0)).color(BG)).fill(LIVE);
+                let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(12)));
+                if enabled.inner.clicked()
+                    && let Err(e) = self.start(ui.ctx())
+                {
+                    push(&self.log, format!("{e:#}"));
+                    self.alert = true;
                 }
             }
-            let start = egui::Button::new(RichText::new("Vai in diretta").font(semibold(14.0)).color(BG)).fill(LIVE);
-            let enabled = ui.add_enabled_ui(problem.is_none(), |ui| ui.add_sized(size, start.corner_radius(12)));
-            if enabled.inner.clicked()
-                && let Err(e) = self.start(ui.ctx())
-            {
-                push(&self.log, format!("{e:#}"));
-                self.alert = true;
-            }
+        });
+    }
+}
+
+/// A line drawing 22 points wide: a rounded speech bubble with two lines of text.
+fn message_icon(p: &egui::Painter, center: egui::Pos2, color: Color32) {
+    // Drawn on a 24 unit grid, like the icons of the viewer page.
+    let at = |x: f32, y: f32| center + (vec2(x, y) - vec2(12.0, 12.0)) * (22.0 / 24.0);
+    let line = Stroke::new(1.6, color);
+    // The tail's tip, then the top left, top right and bottom right corners, clockwise.
+    let mut outline = vec![at(3.0, 21.0)];
+    for (x, y, from) in [(6.0, 6.0, 180.0_f32), (18.0, 6.0, 270.0), (18.0, 14.0, 0.0)] {
+        outline.extend((0..=6).map(|i| {
+            let (sin, cos) = (from + 15.0 * i as f32).to_radians().sin_cos();
+            at(x + 3.0 * cos, y + 3.0 * sin)
+        }));
+    }
+    outline.push(at(7.0, 17.0));
+    p.add(egui::Shape::closed_line(outline, line));
+    for (y, end) in [(8.0, 16.0), (12.0, 13.0)] {
+        let ends = [at(8.0, y), at(end, y)];
+        p.line_segment(ends, line);
+        // Round ends.
+        for end in ends {
+            p.circle_filled(end, line.width / 2.0, color);
         }
     }
 }
 
-#[cfg(windows)]
 fn window_picker(ui: &mut egui::Ui, s: &mut Settings) {
     let label = caption(ui, "Finestra");
     let chosen = if s.hwnd == 0 { "scegli…".to_string() } else { s.window_title.clone() };
