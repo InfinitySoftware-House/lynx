@@ -13,6 +13,8 @@ use tokio::{
     process::Command,
 };
 
+use crate::gui::Lingua;
+
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     safe fn CGPreflightScreenCaptureAccess() -> bool;
@@ -20,14 +22,12 @@ unsafe extern "C" {
     fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
 }
 
-/// Names of the screens for the settings window, in `--monitor` order (main screen first).
-pub fn screen_names() -> Vec<String> {
+/// How many screens the settings window can offer; in `--monitor` order, the main one is first.
+pub fn screen_count() -> usize {
     let mut count = 0;
     // SAFETY: with room for no display only `count` is written.
     let ok = unsafe { CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count) } == 0;
-    (0..if ok { count } else { 0 })
-        .map(|i| if i == 0 { "Schermo principale".to_string() } else { format!("Schermo {}", i + 1) })
-        .collect()
+    if ok { count as usize } else { 0 }
 }
 
 /// The ffmpeg inside the app, from the folder of our own executable (see `package.sh`).
@@ -60,11 +60,17 @@ pub fn ffmpeg_bundled() -> bool {
 /// System dialog to choose a .config file; `None` if cancelled.
 // shortcut: through osascript, which needs no Objective-C but freezes the window while the dialog
 // is up; use NSSavePanel if that bothers.
-pub fn pick_config(save: bool) -> Option<PathBuf> {
+pub fn pick_config(save: bool, l: Lingua) -> Option<PathBuf> {
     let ask = if save {
-        r#"choose file name with prompt "Esporta la configurazione di Lynx" default name "lynx.config""#
+        l.t(
+            r#"choose file name with prompt "Esporta la configurazione di Lynx" default name "lynx.config""#,
+            r#"choose file name with prompt "Export the Lynx configuration" default name "lynx.config""#,
+        )
     } else {
-        r#"choose file of type {"config"} with prompt "Importa una configurazione di Lynx""#
+        l.t(
+            r#"choose file of type {"config"} with prompt "Importa una configurazione di Lynx""#,
+            r#"choose file of type {"config"} with prompt "Import a Lynx configuration""#,
+        )
     };
     let out = std::process::Command::new("/usr/bin/osascript")
         .args(["-e", &format!("POSIX path of ({ask})")])
