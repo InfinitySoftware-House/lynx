@@ -1,8 +1,20 @@
 # Guida alla pubblicazione di Lynx
 
 Come mettere online il sito, il relay e i file da scaricare (`.exe` per Windows, `.zip` per macOS).
-Segnaposto usati qui: `<dominio>` (es. `lynx.example.com`), `<server>` (la VPS), `<utente>` (utente di login sulla VPS).
+Segnaposto usati qui (per `<utente>` si intende `root`, vedi sotto): `<dominio>` (es. `lynx.example.com`), `<server>` (la VPS), `<utente>` (utente di login sulla VPS).
 Password, token e chiavi non vanno mai scritti nel repository né in questa guida.
+
+## Accesso al server (SSH)
+
+La VPS si raggiunge con l'indirizzo Tailscale `100.101.219.18` (serve Tailscale attivo sul proprio computer), con utente `root`:
+
+```sh
+ssh -i ~/.ssh/lynx_deploy root@100.101.219.18
+```
+
+- La chiave è `~/.ssh/lynx_deploy`, creata per Lynx; sul Mac c'è anche una voce `StartUpBusiness-1` in `~/.ssh/config`. Funzionano pure altre chiavi create per altri progetti sulla stessa VPS; le chiavi di default (`id_ed25519`, `id_rsa`) non sono autorizzate.
+- La chiave privata non si condivide né si copia nel repository: per dare accesso a un'altra persona o macchina si aggiunge la **sua chiave pubblica** in `/root/.ssh/authorized_keys` sul server.
+- Le chiavi autorizzate danno accesso root e non hanno passphrase, e il server accetta ancora l'accesso con password: conviene togliere dalle `authorized_keys` quelle che non servono più e, appena possibile, disattivare la password (`PasswordAuthentication no` in `sshd_config`, poi ricaricare sshd tenendo aperta una seconda sessione per sicurezza).
 
 ## Come è organizzato il server
 
