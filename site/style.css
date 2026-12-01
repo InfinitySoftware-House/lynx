@@ -44,7 +44,7 @@
   .hero .dlb { width:100%; justify-content:center; min-height:58px; font-size:17px; border:0; color:#fff; background:linear-gradient(135deg, #6a63ff, #8f6bff); box-shadow:0 12px 26px -10px #6a63ffaa; }
   .hero .dlb:hover { transform:translateY(-2px); box-shadow:0 16px 30px -10px #6a63ffcc; }
   .hero .dlb svg { width:22px; height:22px; }
-  .hero .oss { display:flex; align-items:center; gap:12px; margin:20px 0 0; padding:12px 14px; border-radius:16px; background:var(--h3); color:var(--ink); font-size:14px; line-height:1.35; }
+  .hero .side p.oss { display:flex; align-items:center; gap:12px; margin:20px 0 0; padding:12px 14px; border-radius:16px; background:var(--h3); color:var(--ink); font-size:14px; line-height:1.35; max-width:none; }
   .hero .oss svg { flex:none; width:34px; height:34px; padding:7px; border-radius:11px; background:var(--card); color:#1f9d78; }
   .hero .oss strong { display:block; font-size:15.5px; }
   .hero .oss span { color:var(--dim); }
@@ -200,7 +200,7 @@
   .rv.in { opacity:1; filter:none; transform:none; }
   .no-js .rv { opacity:1; filter:none; transform:none; } .no-js .hl::after { transform:rotate(-1.2deg); animation:none; }
   @media (max-width:900px) { .hero .top { grid-template-columns:1fr; gap:28px; } .bento { grid-template-columns:1fr 1fr; } .tile, .tile.wide { grid-column:span 1; min-height:0; } .steps li { grid-template-columns:70px 1fr; } .steps li > span:last-child { grid-column:2; } .steps .k { font-size:40px; } .dl { grid-template-columns:1fr; } section { padding:80px 0; } }
-  @media (max-width:560px) { .bento { grid-template-columns:1fr; } nav > a:not(.btn) { display:none; } .hero { padding-top:96px; } }
+  @media (max-width:560px) { .bento { grid-template-columns:1fr; } nav > a:not(.btn) { display:none; } .hero { padding:96px 0 130px; } }
   @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } .rv { opacity:1; filter:none; transform:none; } .hl::after { transform:rotate(-1.2deg); } html { scroll-behavior:auto; } }
   .lang { display:flex; gap:2px; padding:3px; border:1.5px solid var(--line); border-radius:12px; }
   .lang a { padding:4px 9px; border-radius:9px; font:600 12px/1.2 var(--mono); letter-spacing:.06em; color:var(--dim); text-decoration:none; transition:background .2s, color .2s; }
