@@ -51,8 +51,10 @@
   .hero .top { display:grid; grid-template-columns:1.55fr 1fr; gap:48px; align-items:end; }
   .hero h1 { margin:18px 0 0; font-size:clamp(42px, 7vw, 92px); line-height:.95; letter-spacing:-.05em; font-weight:800; }
   .hero h1 .hl { position:relative; display:inline-block; z-index:0; }
-  .hero h1 .hl::after { content:""; position:absolute; left:-.04em; right:-.04em; bottom:.06em; height:.34em; z-index:-1; background:var(--amber); border-radius:.1em; transform-origin:left; transform:scaleX(0); animation:draw .9s .6s var(--ease) forwards; }
-  @keyframes draw { to { transform:scaleX(1); } }
+  .hero h1 .hl { color:#14120f; padding:0 .12em; margin:0 -.04em; animation:ink 1.4s steps(1, end) backwards; }
+  @keyframes ink { from { color:var(--ink); } }
+  .hero h1 .hl::after { content:""; position:absolute; inset:.1em 0 .0em 0; z-index:-1; background:var(--amber); border-radius:.12em; transform-origin:left; transform:rotate(-1.2deg) scaleX(0); animation:draw .8s .6s var(--ease) forwards; }
+  @keyframes draw { to { transform:rotate(-1.2deg) scaleX(1); } }
   .hero .side p { margin:0 0 24px; color:var(--dim); font-size:19px; max-width:34ch; }
   .cta { display:flex; flex-wrap:wrap; gap:12px; }
   .meta { margin-top:18px; color:var(--dim); font-size:14px; }
@@ -109,10 +111,10 @@
 
   .rv { opacity:0; filter:blur(12px); transform:translateY(28px); transition:opacity .9s var(--ease), transform .9s var(--ease), filter .9s var(--ease); transition-delay:var(--d, 0s); }
   .rv.in { opacity:1; filter:none; transform:none; }
-  .no-js .rv { opacity:1; filter:none; transform:none; } .no-js .hl::after { transform:none; animation:none; }
+  .no-js .rv { opacity:1; filter:none; transform:none; } .no-js .hl::after { transform:rotate(-1.2deg); animation:none; }
   @media (max-width:900px) { .hero .top { grid-template-columns:1fr; gap:28px; } .bento { grid-template-columns:1fr 1fr; } .tile, .tile.wide { grid-column:span 1; min-height:0; } .steps li { grid-template-columns:70px 1fr; } .steps li > span:last-child { grid-column:2; } .steps .k { font-size:40px; } .dl { grid-template-columns:1fr; } section { padding:80px 0; } }
   @media (max-width:560px) { .bento { grid-template-columns:1fr; } nav a:not(.btn) { display:none; } .hero { padding-top:96px; } }
-  @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } .rv { opacity:1; filter:none; transform:none; } .hl::after { transform:none; } html { scroll-behavior:auto; } }
+  @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } .rv { opacity:1; filter:none; transform:none; } .hl::after { transform:rotate(-1.2deg); } html { scroll-behavior:auto; } }
 </style>
 <script>try{var t=localStorage.getItem('theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t}catch(e){}</script>
 </head>
@@ -201,10 +203,9 @@
           <a class="btn" href="/lynx-studio.exe" download>Scarica per Windows</a>
         </div>
         <div class="pack rv" style="--d:.1s">
-          <span class="chip">Meno provata</span>
           <h3>Mac</h3>
-          <p>Mac con Apple Silicon, solo schermo intero. È la versione meno provata. L'app non è ancora notarizzata: al primo avvio macOS chiede di confermarla in Impostazioni di Sistema.</p>
-          <a class="btn solid" href="/streamer-download" download>Scarica per Mac</a>
+          <p>Mac con Apple Silicon e macOS 27 o successivo, solo schermo intero. L'app non è ancora notarizzata: al primo avvio macOS chiede di confermarla in Impostazioni di Sistema.</p>
+          <a class="btn solid" href="/lynx-studio-macos.zip" download>Scarica per Mac</a>
         </div>
       </div>
       <p class="after">Per guardare serve Chrome o Edge.</p>
