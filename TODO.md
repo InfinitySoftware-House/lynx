@@ -139,7 +139,11 @@ Idee di prodotto, tutte senza canali. Da valutare, non ancora impegni.
 ### Interazione
 
 - [ ] **G** Controllo remoto della finestra condivisa, con permesso.
-- [ ] **M** Annotazioni live disegnate dagli spettatori.
+- [x] **M** Annotazioni live disegnate dagli spettatori: penna ed evidenziatore, visibili agli altri
+      spettatori per pochi secondi, fuori dal video; lo streamer le disattiva dalle impostazioni
+      della stanza. (pagina, relay, streamer: da aggiornare insieme)
+- [ ] **P** Annotazioni: mostrarle anche nell'anteprima dello streamer, e attivarle o spegnerle
+      senza riavviare la diretta. (streamer)
 - [ ] **P** Passaggio dello schermo a turno con un clic.
 - [ ] **G** Sandbox o app in cloud con controller a turno.
 - [ ] **M** Watch party sincronizzato di un file.

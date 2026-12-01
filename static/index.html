@@ -82,6 +82,17 @@
   #c, #fsr { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block; }
   /* Covers #c with the same picture upscaled; clicks go through. */
   #fsr { pointer-events:none; }
+  /* Strokes drawn by viewers: above the picture, clicks go through unless drawing is on. */
+  #ann { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  #ann.on { pointer-events:auto; cursor:crosshair; touch-action:none; }
+  #annbar { position:absolute; top:16px; right:16px; display:flex; align-items:center; gap:4px; padding:4px; border-radius:12px; background:#000000b3; }
+  #annbar button { width:32px; height:32px; display:grid; place-items:center; padding:0; background:transparent; border-color:transparent; }
+  #annbar button:hover { background:#ffffff1f; }
+  #annbar button[aria-pressed="true"] { background:#ffffff2e; color:var(--accent); }
+  #annbar .sep { width:1px; height:20px; margin:0 4px; background:var(--line); }
+  #annbar .sw { width:28px; height:28px; }
+  #annbar .sw::before { content:""; width:16px; height:16px; border-radius:50%; background:var(--c); border:2px solid transparent; box-sizing:border-box; outline:1px solid #ffffff40; }
+  #annbar .sw[aria-pressed="true"]::before { border-color:#000; outline:2px solid #fff; }
   #pipv { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
   .center { position:absolute; inset:0; display:grid; place-items:center; padding:16px; text-align:center; }
   .box { display:grid; justify-items:center; gap:12px; width:100%; max-width:320px; padding:24px; background:#1b1a18f2; border:1px solid var(--line); border-radius:16px; }
@@ -171,6 +182,8 @@
   <symbol id="i-theater" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3"/></symbol>
   <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19zM14 7l3 3"/></symbol>
+  <symbol id="i-marker" viewBox="0 0 24 24"><path d="M9 14l7-9 3 3-8 8zM9 14l-3 4h5M4 21h16"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1.5 1.5M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5"/></symbol>
 </svg>
 
@@ -199,6 +212,7 @@
     <div id="player">
       <canvas id="c"></canvas>
       <canvas id="fsr" hidden></canvas>
+      <canvas id="ann"></canvas>
       <video id="pipv" muted playsinline tabindex="-1" aria-hidden="true"></video>
       <div id="msg" class="center" role="status" hidden><div class="box"><svg class="i" aria-hidden="true"><use href="#i-mark"/></svg><p id="msgline"><span class="spin" aria-hidden="true"></span><span id="msgtext"></span></p></div></div>
       <form id="lockform" class="center" hidden>
@@ -211,6 +225,11 @@
         </div>
       </form>
       <button id="unmute" class="primary" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-volume"/></svg>Clicca per attivare l'audio</button>
+      <div id="annbar" role="toolbar" aria-label="Disegno" hidden>
+        <button id="pen" type="button" aria-label="Penna" title="Penna" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="#i-pen"/></svg></button>
+        <button id="marker" type="button" aria-label="Evidenziatore" title="Evidenziatore" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-marker"/></svg></button>
+        <span class="sep" aria-hidden="true"></span>
+      </div>
       <div id="stats" hidden></div>
       <div id="controls">
         <button id="mute" type="button"><svg class="i" aria-hidden="true"><use href="#i-volume"/></svg></button>
@@ -219,6 +238,7 @@
         <input id="sharp" type="range" min="0" max="1" step="0.05" aria-label="Nitidezza" title="Quanto rendere nitida l'immagine" hidden>
         <button id="fsrbtn" type="button" aria-label="Nitido" title="Nitido: quando il video è mostrato più grande di come arriva, lo ingrandisce con bordi e testi più definiti. Usa la scheda grafica di questo dispositivo (più batteria), non la rete. Tasto U" aria-pressed="false">Nitido</button>
         <select id="layer" aria-label="Qualità" title="Qualità"><option value="">Auto</option></select>
+        <button id="annbtn" type="button" aria-label="Disegna sul video" title="Disegna sul video: lo vedono tutti per pochi secondi (D)" aria-pressed="false" hidden><svg class="i" aria-hidden="true"><use href="#i-pen"/></svg></button>
         <button id="statsbtn" type="button" aria-label="Statistiche" title="Statistiche (I)" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-stats"/></svg></button>
         <button id="pipbtn" type="button" aria-label="Finestrella flottante" title="Finestrella flottante (P)"><svg class="i" aria-hidden="true"><use href="#i-pip"/></svg></button>
         <button id="theaterbtn" type="button" aria-label="Modalità teatro" title="Modalità teatro (T)" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-theater"/></svg></button>
@@ -350,7 +370,7 @@ function start() {
 function stop() {
   session++;
   if (wt) try { wt.close(); } catch {}
-  wt = null; ctlWriter = null; init = null;
+  wt = null; ctlWriter = null; init = null; noteAllowed(false);
   closePip(); letSleep();
   flushBuffer(); resetVideo(); blank();
   resetAudio();
@@ -406,7 +426,7 @@ async function connect(id) {
       await t.closed;
     } catch (e) { console.warn(e); }
     if (id !== session) return;
-    flushBuffer(); resetVideo(); resetAudio(); init = null; ctlWriter = null;
+    flushBuffer(); resetVideo(); resetAudio(); init = null; ctlWriter = null; noteAllowed(false);
     msg('Disconnesso, riprovo…', true, true);
     await new Promise(r => setTimeout(r, 2000));
   }
@@ -584,7 +604,7 @@ async function readControl(t) {
   const { value: bidi } = await t.incomingBidirectionalStreams.getReader().read();
   if (t !== wt) return;
   const w = bidi.writable.getWriter();
-  sendJson(w, { password }); // must be the first message
+  sendJson(w, { password, notes: true }); // must be the first message
   ctlWriter = w;
   sendPref();
   const rd = bidi.readable.getReader();
@@ -598,7 +618,7 @@ async function readControl(t) {
       if (buf.length < 4 + len) break;
       const m = JSON.parse(utf8.decode(buf.subarray(4, 4 + len)));
       if (m && m.denied) return askPass(password ? 'Passcode errato.' : '');
-      onInit(m);
+      if (m && m.note) onNote(m.note); else onInit(m);
       buf = buf.slice(4 + len);
     }
   }
@@ -606,6 +626,7 @@ async function readControl(t) {
 
 function onInit(i) {
   init = i; flushBuffer(); resetVideo(); resetAudio();
+  noteAllowed(!!(i && i.annotations));
   delay = Math.min(1000, (i && i.buffer_ms) || 0);
   blank();
   const sel = $('#layer'), layers = i ? i.layers : [];
@@ -1148,6 +1169,136 @@ function wake() {
   $('#player').classList.remove('idle'); clearTimeout(idleT);
   idleT = setTimeout(() => $('#player').classList.add('idle'), 2500);
 }
+// ---------------------------------------------------------------- annotations
+// Viewers draw over the picture; the relay passes the strokes to the other viewers as small
+// control messages, so they are never part of the video. They fade out after a few seconds.
+// Coordinates are 0..1 of the picture, so every window size shows them in the same place.
+
+const NOTE_COLORS = ['#ff3b30', '#ffcc00', '#34c759', '#00c7ff', '#bf5af2', '#ffffff'];
+const NOTE_LIFE = 3000, NOTE_FADE = 1000; // ms fully visible, then fading
+const NOTE_POINTS = 32, NOTE_EVERY = 60, NOTE_MAX = 4000; // per message, between messages, floats per stroke
+const ann = $('#ann'), nctx = ann.getContext('2d');
+const strokes = new Map(); // "by:id" -> { t, c, p: [x, y, ...], at }
+let noteOn = false, noteTool = 0, noteColor = 0, noteSeq = 0, mine = null, noteRaf = 0;
+
+for (const [i, color] of NOTE_COLORS.entries()) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'sw'; b.style.setProperty('--c', color);
+  b.setAttribute('aria-label', `Colore ${i + 1}`); b.setAttribute('aria-pressed', i === 0);
+  b.onclick = () => { noteColor = i; for (const [j, o] of [...$('#annbar').querySelectorAll('.sw')].entries()) o.setAttribute('aria-pressed', j === i); };
+  $('#annbar').append(b);
+}
+function pickTool(t) { noteTool = t; $('#pen').setAttribute('aria-pressed', t === 0); $('#marker').setAttribute('aria-pressed', t === 1); }
+$('#pen').onclick = () => pickTool(0);
+$('#marker').onclick = () => pickTool(1);
+
+function setNotes(on) {
+  noteOn = on && !$('#annbtn').hidden;
+  ann.classList.toggle('on', noteOn);
+  $('#annbar').hidden = !noteOn;
+  $('#annbtn').setAttribute('aria-pressed', noteOn);
+  if (!noteOn) endStroke();
+}
+/** The streamer allows drawing (or not): the button follows, and what is on screen goes. */
+function noteAllowed(on) {
+  $('#annbtn').hidden = !on;
+  setNotes(false);
+  strokes.clear();
+}
+$('#annbtn').onclick = () => setNotes(!noteOn);
+
+new ResizeObserver(() => {
+  ann.width = Math.round(ann.clientWidth * devicePixelRatio);
+  ann.height = Math.round(ann.clientHeight * devicePixelRatio);
+  paintNotes();
+}).observe(ann);
+
+/** Where the picture sits inside the overlay (it is letterboxed like the video). */
+function pictureRect() {
+  const W = ann.clientWidth, H = ann.clientHeight, vw = canvas.width || 16, vh = canvas.height || 9;
+  const k = Math.min(W / vw, H / vh), w = vw * k, h = vh * k;
+  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+
+function paintNotes() {
+  const now = performance.now(), r = pictureRect(), k = devicePixelRatio;
+  nctx.clearRect(0, 0, ann.width, ann.height);
+  nctx.lineCap = nctx.lineJoin = 'round';
+  for (const [key, s] of strokes) {
+    if (s === mine?.stroke) s.at = now; // still being drawn: stays whole
+    const age = now - s.at;
+    if (age > NOTE_LIFE + NOTE_FADE) { strokes.delete(key); continue; }
+    const fade = age < NOTE_LIFE ? 1 : 1 - (age - NOTE_LIFE) / NOTE_FADE;
+    nctx.globalAlpha = fade * (s.t ? 0.4 : 1);
+    nctx.strokeStyle = NOTE_COLORS[s.c] || NOTE_COLORS[0];
+    nctx.lineWidth = Math.max(s.t ? 8 : 2, r.w * (s.t ? 0.022 : 0.004)) * k;
+    nctx.beginPath();
+    for (let i = 0; i < s.p.length; i += 2) {
+      const x = (r.x + s.p[i] * r.w) * k, y = (r.y + s.p[i + 1] * r.h) * k;
+      if (i) nctx.lineTo(x, y); else nctx.moveTo(x, y);
+    }
+    if (s.p.length === 2) nctx.lineTo((r.x + s.p[0] * r.w) * k + 0.01, (r.y + s.p[1] * r.h) * k); // a dot
+    nctx.stroke();
+  }
+  nctx.globalAlpha = 1;
+}
+function noteLoop() {
+  paintNotes();
+  noteRaf = strokes.size ? requestAnimationFrame(noteLoop) : 0;
+}
+function kickNotes() { if (!noteRaf) noteRaf = requestAnimationFrame(noteLoop); }
+
+/** A chunk of someone else's stroke. Nothing here is trusted: colors and sizes are bounded. */
+function onNote(n) {
+  if (!n || !Array.isArray(n.p) || n.p.length % 2 || n.p.length > 2 * NOTE_POINTS) return;
+  if (!n.p.every(v => typeof v === 'number' && v >= 0 && v <= 1)) return;
+  const key = `${n.by}:${n.s}`;
+  let s = strokes.get(key);
+  if (!s) {
+    if (strokes.size >= 200) return;
+    s = { t: n.t === 1 ? 1 : 0, c: n.c | 0, p: [], at: 0 };
+    strokes.set(key, s);
+  }
+  if (s.p.length + n.p.length > NOTE_MAX) return;
+  s.p.push(...n.p); s.at = performance.now();
+  kickNotes();
+}
+
+function notePoint(e) {
+  const b = ann.getBoundingClientRect(), r = pictureRect();
+  const c = v => Math.round(Math.min(1, Math.max(0, v)) * 1e4) / 1e4;
+  return [c((e.clientX - b.left - r.x) / r.w), c((e.clientY - b.top - r.y) / r.h)];
+}
+/** Sends what has been drawn since the last time, in messages of at most `NOTE_POINTS` points. */
+function flushStroke() {
+  if (!mine || !ctlWriter) return;
+  while (mine.queue.length) {
+    const pts = mine.queue.splice(0, NOTE_POINTS - (mine.last ? 1 : 0));
+    const p = (mine.last ? [mine.last] : []).concat(pts).flat();
+    mine.last = pts[pts.length - 1];
+    sendJson(ctlWriter, { note: { s: mine.id, t: mine.stroke.t, c: mine.stroke.c, p } });
+  }
+}
+function endStroke() {
+  if (!mine) return;
+  clearInterval(mine.timer); flushStroke(); mine = null;
+}
+function addPoint(e) {
+  const p = notePoint(e), l = mine.stroke.p.slice(-2);
+  if (l.length && Math.hypot(p[0] - l[0], p[1] - l[1]) < 0.002) return;
+  mine.stroke.p.push(...p); mine.queue.push(p);
+}
+ann.addEventListener('pointerdown', e => {
+  if (!noteOn || e.button !== 0 || mine) return;
+  e.preventDefault(); ann.setPointerCapture(e.pointerId);
+  const id = ++noteSeq, stroke = { t: noteTool, c: noteColor, p: [], at: performance.now() };
+  mine = { id, stroke, queue: [], last: null, timer: setInterval(flushStroke, NOTE_EVERY) };
+  strokes.set(`me:${id}`, stroke);
+  addPoint(e); kickNotes();
+});
+ann.addEventListener('pointermove', e => { if (mine && e.buttons) { for (const c of e.getCoalescedEvents?.() || [e]) addPoint(c); } });
+for (const ev of ['pointerup', 'pointercancel']) ann.addEventListener(ev, endStroke);
+
 for (const ev of ['pointermove', 'pointerdown']) $('#player').addEventListener(ev, wake);
 
 addEventListener('keydown', e => {
@@ -1156,10 +1307,10 @@ addEventListener('keydown', e => {
   if (e.target.closest('input:not([type=range]), select')) return;
   const key = e.key.toLowerCase();
   if (e.target.id === 'sharp' && key.startsWith('arrow')) return; // they move this slider, not the volume
-  const button = { f: '#fs', m: '#mute', i: '#statsbtn', p: '#pipbtn', t: '#theaterbtn', u: '#fsrbtn' }[key];
+  const button = { f: '#fs', m: '#mute', i: '#statsbtn', p: '#pipbtn', t: '#theaterbtn', u: '#fsrbtn', d: '#annbtn' }[key];
   if (button) { if (!$(button).hidden) $(button).click(); }
   else if (key === 'arrowup' || key === 'arrowdown') setVolume((muted ? 0 : volume) + (key === 'arrowup' ? 0.05 : -0.05));
-  else if (key === 'escape') theater(false);
+  else if (key === 'escape') { if (noteOn) setNotes(false); else theater(false); }
   else return;
   e.preventDefault();
 });

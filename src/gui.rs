@@ -87,6 +87,8 @@ struct Settings {
     room: String,
     password: String,
     listed: bool,
+    /// Viewers may draw on the picture.
+    annotations: bool,
     monitor: usize,
     /// Share one window instead of a screen.
     share_window: bool,
@@ -141,6 +143,7 @@ impl Default for Settings {
             room: String::new(),
             password: String::new(),
             listed: false,
+            annotations: true,
             monitor: 0,
             share_window: false,
             window_title: String::new(),
@@ -304,6 +307,9 @@ impl Settings {
         }
         if self.listed {
             c.arg("--listed");
+        }
+        if !self.annotations {
+            c.arg("--no-annotations");
         }
         if !self.audio {
             c.arg("--no-audio");
@@ -632,6 +638,8 @@ impl App {
             text(ui, "Nome", &mut s.room, "es. gta6", false);
             text(ui, "Passcode per chi guarda", &mut s.password, "vuoto = stanza aperta", true);
             ui.checkbox(&mut s.listed, "Mostra la stanza nella pagina del server");
+            ui.checkbox(&mut s.annotations, "Gli spettatori possono disegnare sul video")
+                .on_hover_text("I segni restano visibili agli altri spettatori per pochi secondi e non entrano nel video.");
         });
         self.share(ui);
     }
@@ -946,6 +954,7 @@ impl App {
             ("Audio di sistema", audio),
             ("Microfono", mic),
             ("In lista pubblica", if s.listed { "sì" } else { "no" }.to_string()),
+            ("Disegni degli spettatori", if s.annotations { "sì" } else { "no" }.to_string()),
         ];
         card(ui, "Stream", |ui| {
             egui::Grid::new("stats").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
@@ -1593,6 +1602,9 @@ mod tests {
         assert_eq!(parsed.server, "https://h:1");
         assert_eq!(parsed.max_kbps, None, "auto sends no limit");
         assert_eq!(parsed.buffer_ms, 150);
+        assert!(!parsed.no_annotations, "viewers may draw by default");
+        let quiet = Settings { annotations: false, ..ready() }.command(Path::new("x"));
+        assert!(quiet.get_args().any(|a| a == "--no-annotations"));
         let off = Settings { buffer_ms: 0, ..ready() }.command(Path::new("x"));
         assert!(off.get_args().any(|a| a == "--buffer-ms=0"));
         let fast = Settings { max_mbps: 500, ..ready() }.command(Path::new("x"));
@@ -1763,6 +1775,6 @@ mod tests {
     #[test]
     fn old_settings_file_keeps_defaults() {
         let s: Settings = serde_json::from_str(r#"{"room":"a"}"#).unwrap();
-        assert!(s.room == "a" && s.audio && s.fps == 60);
+        assert!(s.room == "a" && s.audio && s.fps == 60 && s.annotations);
     }
 }
