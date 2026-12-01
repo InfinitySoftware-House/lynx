@@ -97,7 +97,9 @@
   .pack { display:flex; flex-direction:column; align-items:flex-start; gap:16px; min-height:300px; padding:36px; border-radius:28px; border:1.5px solid var(--ink); background:var(--card); transition:transform .35s var(--ease); }
   .pack:hover { transform:translateY(-4px); }
   .pack.dark { background:var(--blk); color:var(--blkfg); border-color:var(--blk); }
-  .pack h3 { margin:0; font-size:44px; letter-spacing:-.04em; line-height:1; }
+  .os { width:.85em; height:.85em; flex:none; }
+  .os.sm { width:1.15em; height:1.15em; margin:0 .35em 0 0; vertical-align:-.2em; }
+  .pack h3 { display:flex; align-items:center; gap:.3em; margin:0; font-size:44px; letter-spacing:-.04em; line-height:1; }
   .pack p { margin:0; flex:1; max-width:40ch; color:var(--dim); }
   .pack.dark p { color:var(--blkdim); }
   .pack.dark .btn { background:var(--amber); color:var(--ink); border-color:var(--amber); }
@@ -135,7 +137,7 @@
   <div class="hero wrap">
     <div class="top">
       <div>
-        <span class="mono rv" style="color:var(--dim)">Self-hosted · Windows e Mac</span>
+        <span class="mono rv" style="color:var(--dim)">Self-hosted · <svg class="os sm" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.4 10.2 4.4v6.9H3zM11.2 4.3 21 3v8.3h-9.8zM3 12.4h7.2v6.9L3 18.3zM11.2 12.4H21V21l-9.8-1.3z"/></svg>Windows e <svg class="os sm" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Mac</span>
         <h1 class="rv" style="--d:.05s">Il tuo schermo, <span class="hl">nitido</span> per chi guarda.</h1>
       </div>
       <div class="side rv" style="--d:.2s">
@@ -198,12 +200,12 @@
       <p class="lede rv">L'app per chi trasmette. Per guardare basta il browser.</p>
       <div class="dl">
         <div class="pack dark rv">
-          <h3>Windows</h3>
+          <h3><svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.4 10.2 4.4v6.9H3zM11.2 4.3 21 3v8.3h-9.8zM3 12.4h7.2v6.9L3 18.3zM11.2 12.4H21V21l-9.8-1.3z"/></svg>Windows</h3>
           <p>Serve una scheda grafica NVIDIA o AMD. Un solo file, senza installazione.</p>
           <a class="btn" href="/lynx-studio.exe" download>Scarica per Windows</a>
         </div>
         <div class="pack rv" style="--d:.1s">
-          <h3>Mac</h3>
+          <h3><svg class="os" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Mac</h3>
           <p>Mac con Apple Silicon e macOS 27 o successivo, solo schermo intero. L'app non è ancora notarizzata: al primo avvio macOS chiede di confermarla in Impostazioni di Sistema.</p>
           <a class="btn solid" href="/lynx-studio-macos.zip" download>Scarica per Mac</a>
         </div>
